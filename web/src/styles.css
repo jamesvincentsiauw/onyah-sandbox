@@ -47,6 +47,9 @@
   --warn: #5c4500;
   --warn-bg: #fbf0c9;          /* butter yellow from the reference: warnings only */
   --focus: #e8578f;
+  --snack-bg: #2a1b25;
+  --snack-ink: #f7edf3;
+  --snack-action: #f7a8cb;
 
   --radius: 12px;
   --radius-card: 22px;
@@ -88,6 +91,9 @@
     --warn: #f6df79;
     --warn-bg: #3a3214;
     --focus: #f29bc4;
+    --snack-bg: #f7edf3;
+    --snack-ink: #1f1a1d;
+    --snack-action: #a82659;
   }
 }
 
@@ -624,68 +630,503 @@ textarea { min-height: 96px; resize: vertical; }
 .bubble img { display: block; max-width: 100%; max-height: 260px; border-radius: 6px; margin-bottom: 4px; }
 .media-note { font-size: 0.85rem; color: var(--ink-2); font-style: italic; }
 
-/* Calendar */
+/* Calendar. Interaction model follows Google Calendar's phone app at the owner's request
+   (views, paging by swipe, time grid, long-press to move, "+" to add); the look stays this app's.
+   - The grid sits on one white card so the pink page reads as the frame around the planner.
+   - Event colors reuse the urgency tokens: telat solid, hari ini pink tint, nanti soft blue,
+     selesai muted paper. Hari, 3 Hari and Jadwal also spell the urgency out in words.
+   - Pink #E8578F marks non-text accents only: the current-time line, drop targets, focus.
+   - Motion: one short slide when paging, so it is clear which way time moved; off with reduced motion. */
 
-.cal-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.cal-nav { display: flex; align-items: center; gap: 4px; }
-.cal-title { font-weight: 700; font-size: 1.05rem; min-width: 0; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
-/* Week agenda: one block per day. Days with deadlines get a heading and call-sheet rows;
-   empty days shrink to one muted line so a quiet week stays short. */
+.cal-page {
+  max-width: 960px;
+  margin: 0 auto -16px;
+  padding: 12px 16px 0;
+  height: calc(100dvh - var(--safe-top) - var(--nav-h) - var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 
-.agenda { display: flex; flex-direction: column; gap: 4px; }
-.agenda-day { margin: 8px 0; }
-.agenda-day { display: flex; flex-direction: column; gap: 6px; }
-.agenda-head { display: flex; align-items: baseline; gap: 8px; }
-.agenda-head h2 { text-transform: capitalize; }
-.agenda-head .count { margin-left: auto; color: var(--ink-2); font-size: 0.9rem; }
-.agenda-empty {
+@media (min-width: 900px) {
+  .cal-page { height: calc(100dvh - var(--safe-top) - var(--nav-h)); margin-bottom: -24px; padding-bottom: 16px; }
+}
+
+.cal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'title view' 'nav nav';
+  align-items: center;
+  gap: 4px 8px;
+}
+.cal-title { grid-area: title; font-size: 1.4rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal-navgrp { grid-area: nav; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.cal-navgrp .btn { margin-right: 4px; }
+.cal-viewmenu { grid-area: view; position: relative; }
+.cal-status { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--ink-2); font-size: 0.85rem; white-space: nowrap; }
+.cal-status .spinner { width: 14px; height: 14px; }
+
+@media (min-width: 640px) {
+  .cal-head { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'nav title view'; gap: 8px 12px; }
+  .cal-status { margin-left: 8px; }
+}
+
+.icon-btn {
+  width: var(--tap);
+  height: var(--tap);
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  flex: none;
+}
+.icon-btn:hover { background: var(--accent-soft); }
+.icon-btn:active { background: var(--line-strong); }
+
+.cal-viewbtn { gap: 6px; }
+
+.cal-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 35;
+  min-width: 180px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16); /* elevation: the menu floats over the grid */
+}
+.cal-menu button {
+  min-height: var(--tap);
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 0 14px;
-  border-radius: var(--radius);
-  font-size: 0.9rem;
-}
-.agenda-empty .muted { margin-left: auto; }
-.agenda-empty.is-today { background: var(--surface); border: 1px solid var(--line); }
-
-.dots { display: flex; gap: 3px; align-items: center; min-height: 8px; }
-.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-2); }
-.dot.late { background: var(--late); }
-.dot.today { background: var(--accent); }
-.dot.later { background: var(--later-dot); }
-.dot.done { background: var(--ink-2); }
-
-/* Month grid: days with deadlines are white cards with urgency dots; empty days fade into the page. */
-
-.month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-.month .wd { font-size: 0.75rem; font-weight: 700; color: var(--ink-2); text-align: center; padding: 4px 0; text-transform: capitalize; }
-.month button {
-  min-height: 52px;
-  padding: 6px 2px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-2);
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink);
   font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.cal-menu button:hover, .cal-menu button:focus-visible { background: var(--paper); }
+.cal-menu button[aria-checked='true'] { background: var(--accent-soft); color: var(--heading); }
+
+.cal-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.cal-slide { height: 100%; will-change: transform; }
+
+.cal-overlay { position: absolute; left: 12px; right: 12px; top: 64px; z-index: 6; background: var(--surface); border-radius: var(--radius-card); }
+.cal-pill {
+  position: absolute;
+  left: 50%;
+  top: 112px;
+  transform: translateX(-50%);
+  z-index: 4;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 0.85rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Event colors, shared by every view. */
+.ev-late { background: var(--late-bg); color: var(--late-ink); }
+.ev-today { background: var(--today-bg); color: var(--today); border-color: color-mix(in srgb, var(--today) 30%, transparent); }
+.ev-later { background: var(--later-bg); color: var(--later); }
+.ev-done { background: var(--paper); color: var(--ink-2); border-color: var(--line-strong); }
+.tag.done { background: var(--paper); color: var(--ink-2); border: 1px solid var(--line-strong); }
+
+/* Time grid: Hari, 3 Hari, Minggu. */
+
+.tg { --hour-h: 48px; --gutter: 46px; display: flex; flex-direction: column; height: 100%; }
+.tg-head, .tg-allday, .tg-grid { display: grid; grid-template-columns: var(--gutter) repeat(var(--n), minmax(0, 1fr)); }
+.tg-head, .tg-allday { padding-right: var(--sbw, 0px); border-bottom: 1px solid var(--line); }
+
+.tg-dayhead {
+  min-height: 56px;
+  padding: 4px 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 1px;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
   cursor: pointer;
   min-width: 0;
 }
-.month button.has { background: var(--surface); border-color: var(--line); color: var(--ink); }
-.month button.has .dn { font-weight: 700; }
-.month button.is-today .dn { color: var(--accent-strong); font-weight: 750; }
-.month button[aria-pressed='true'] { border-color: var(--accent-strong); box-shadow: inset 0 0 0 1px var(--accent-strong); background: var(--accent-soft); }
-.month .dn { font-weight: 500; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
-.month .more { font-size: 0.68rem; color: var(--ink-2); font-weight: 600; line-height: 1; }
+button.tg-dayhead:hover .dn { background: var(--accent-soft); }
+.tg-dayhead .wd { font-size: 0.72rem; font-weight: 650; text-transform: capitalize; }
+.tg-dayhead .dn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.tg-dayhead.is-today .wd { color: var(--accent-strong); }
+.tg-dayhead.is-today .dn, button.tg-dayhead.is-today:hover .dn { background: var(--accent-strong); color: var(--accent-ink); }
+.tg.single .tg-dayhead { flex-direction: row; justify-content: flex-start; gap: 8px; padding-left: 10px; }
 
-.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.8rem; color: var(--ink-2); align-items: center; }
-.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.tg-allday { min-height: 48px; }
+.tg.single .tg-allday { max-height: 30vh; overflow-y: auto; }
+.tg-ad-label { display: flex; align-items: center; justify-content: flex-end; padding-right: 6px; font-size: 0.66rem; line-height: 1.15; color: var(--ink-2); text-align: right; }
+.tg-ad-cell { min-width: 0; padding: 2px; display: flex; flex-direction: column; gap: 2px; border-left: 1px solid var(--line); cursor: pointer; }
+.tg-ad-cell.drop, .mg-cell.drop { background: var(--accent-soft); outline: 2px dashed var(--accent); outline-offset: -2px; }
+
+.ev-chip {
+  min-height: var(--tap);
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 650;
+  line-height: 1.2;
+  text-align: left;
+  overflow: hidden;
+  cursor: grab;
+  -webkit-touch-callout: none;
+}
+.ev-chip.ev-done { cursor: pointer; }
+.ev-chip .ev-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.ev-chip .ev-sub { font-weight: 500; font-size: 0.7rem; }
+.ev-count { background: var(--paper); border-color: var(--line-strong); color: var(--ink); align-items: center; cursor: pointer; }
+
+.tg-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding-bottom: 84px; /* the last hours stay reachable above the "+" button */
+}
+.tg-grid { position: relative; height: calc(var(--hour-h) * 24); }
+.tg-hours { position: relative; }
+.tg-hours span {
+  position: absolute;
+  right: 6px;
+  transform: translateY(-50%);
+  font-size: 0.68rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+/* Hour lines are the grid itself: they show where each hour starts. */
+.tg-col {
+  position: relative;
+  min-width: 0;
+  border-left: 1px solid var(--line);
+  background-image: linear-gradient(to bottom, var(--line) 1px, transparent 1px);
+  background-size: 100% var(--hour-h);
+  cursor: pointer;
+}
+
+.tg-ev {
+  position: absolute;
+  z-index: 1;
+  padding: 3px 5px;
+  border: 1px solid var(--surface);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
+  font: inherit;
+  font-size: 0.74rem;
+  line-height: 1.2;
+  text-align: left;
+  cursor: grab;
+  -webkit-touch-callout: none;
+}
+.tg-ev.ev-done { cursor: pointer; }
+.tg-ev .ev-time { font-weight: 700; }
+.tg-ev .ev-title { font-weight: 650; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tg-ev .ev-sub { font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tg:not(.single) .tg-ev .ev-title { white-space: nowrap; text-overflow: ellipsis; }
+/* A block narrower than a time stamp (Minggu on a phone, or side by side) shows its title only;
+   the time stays in the accessible name and in the details. */
+.tg-ev { container-type: inline-size; }
+@container (max-width: 64px) {
+  .tg-ev .ev-sub { display: none; }
+  .tg:not(.single) .tg-ev .ev-title {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    font-size: 0.68rem;
+  }
+}
+@container (max-width: 30px) {
+  .tg:not(.single) .tg-ev .ev-title { display: none; }
+}
+.tg:not(.single) .tg-ev { padding: 3px 3px; }
+.tg-ev.is-dragging, .ev-chip.is-dragging, .mg-chip.is-dragging { opacity: 0.35; }
+
+.tg-ghost {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  z-index: 3;
+  height: var(--hour-h);
+  padding: 3px 5px;
+  border: 2px dashed var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent-soft) 85%, transparent);
+  color: var(--ink);
+  font-size: 0.74rem;
+  font-weight: 700;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tg-now { position: absolute; left: 0; right: 0; z-index: 2; height: 2px; margin-top: -1px; background: var(--accent); pointer-events: none; }
+.tg-now::before { content: ''; position: absolute; left: -6px; top: -5px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
+
+/* Month grid. */
+
+.mg { display: flex; flex-direction: column; height: 100%; }
+.mg-wd { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+.mg-wd span { padding: 8px 0 6px; text-align: center; font-size: 0.72rem; font-weight: 700; color: var(--ink-2); text-transform: capitalize; }
+.mg-rows {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: repeat(var(--weeks), minmax(0, 1fr));
+  touch-action: pan-y;
+}
+.mg-cell {
+  min-width: 0;
+  min-height: 0;
+  padding: 3px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-touch-callout: none;
+}
+.mg-cell:nth-child(7n + 1) { border-left: 0; }
+.mg-cell:hover { background: var(--paper); }
+.mg-cell.out { background: color-mix(in srgb, var(--paper) 55%, var(--surface)); color: var(--ink-2); }
+.mg-dn {
+  align-self: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+.mg-cell.is-today .mg-dn { background: var(--accent-strong); color: var(--accent-ink); }
+.mg-chip {
+  flex: none;
+  display: block;
+  padding: 1px 3px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 0.66rem;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Phone-width days have room for a few letters only, so the title wins over the time. */
+.mg-cell { container-type: inline-size; }
+@container (max-width: 88px) {
+  .mg-chip b { display: none; }
+}
+.mg-more { flex: none; padding: 0 3px; font-size: 0.66rem; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+
+.drag-float {
+  position: fixed;
+  z-index: 50;
+  max-width: 220px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translate(-50%, calc(-100% - 18px)); /* above the finger so it stays visible */
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.22); /* elevation: the job is lifted off the grid */
+  pointer-events: none;
+}
+
+/* Jadwal: one row per day with deadlines, quiet stretches folded into one line. */
+
+.sch { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 96px; }
+.sch .loading-line, .sch .state { margin: 8px 0; }
+.sch-hint { margin: 12px 4px 4px; padding: 12px 14px; border-radius: 14px; background: var(--paper); color: var(--ink-2); font-size: 0.9rem; }
+.sch-month { padding: 18px 4px 6px; color: var(--heading); font-size: 1.05rem; text-transform: capitalize; }
+.sch-empty { padding: 6px 4px 6px 60px; color: var(--ink-2); font-size: 0.85rem; }
+.sch-day { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; padding: 6px 0; }
+.sch-date { display: flex; flex-direction: column; align-items: center; gap: 2px; padding-top: 4px; }
+.sch-date .wd { font-size: 0.72rem; font-weight: 650; color: var(--ink-2); text-transform: capitalize; }
+.sch-date .dn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-size: 1.1rem; font-weight: 750; }
+.sch-date.is-today .wd { color: var(--accent-strong); }
+.sch-date.is-today .dn { background: var(--accent-strong); color: var(--accent-ink); }
+.sch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sch-none { min-height: 44px; display: flex; align-items: center; color: var(--ink-2); font-size: 0.9rem; }
+.sch-ev {
+  width: 100%;
+  min-height: 60px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sch-time { font-weight: 700; font-size: 1rem; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.sch-main { display: flex; flex-direction: column; min-width: 0; }
+.sch-title { font-weight: 650; }
+.sch-meta { font-size: 0.85rem; margin-top: 2px; }
+.sch-now { position: relative; height: 2px; margin: 4px 0 4px 6px; background: var(--accent); }
+.sch-now::before { content: ''; position: absolute; left: -6px; top: -5px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
+.sch-sentinel { height: 1px; }
+
+/* The "+" button and the snackbar share one dock above the bottom nav, so the button
+   moves up when a message appears instead of being covered by it. */
+
+.cal-dock {
+  position: fixed;
+  z-index: 30;
+  left: 16px;
+  right: 16px;
+  bottom: calc(var(--nav-h) + var(--safe-bottom) + 14px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: none;
+}
+.cal-dock > * { pointer-events: auto; }
+.snack-slot { align-self: stretch; display: flex; justify-content: center; }
+.snack-slot:empty { display: none; }
+@media (min-width: 900px) {
+  .cal-dock { bottom: 28px; left: max(16px, calc(50% - 464px)); right: max(16px, calc(50% - 464px)); }
+}
+
+.fab {
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-strong);
+  color: var(--accent-ink);
+  box-shadow: var(--glow); /* the screen's one primary action carries the app's glow */
+  cursor: pointer;
+}
+.fab:active { background: var(--accent-pressed); }
+
+.snack {
+  width: 100%;
+  max-width: 560px;
+  min-height: 48px;
+  padding: 4px 4px 4px 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  background: var(--snack-bg);
+  color: var(--snack-ink);
+  font-size: 0.92rem;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.22); /* elevation: the message sits above the page */
+}
+.snack button {
+  min-height: var(--tap);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--snack-action);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.snack button:focus-visible { outline-color: var(--snack-action); }
+
+/* Event details and the new-video sheet. */
+
+.ev-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 14px; margin: 0; font-size: 0.95rem; }
+.ev-facts dt { color: var(--ink-2); }
+.ev-facts dd { margin: 0; }
+.ev-src { display: block; margin-top: 2px; color: var(--ink-2); font-size: 0.85rem; }
+
+.picked {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.picked-label { font-size: 0.8rem; color: var(--ink-2); }
+.picked-name { font-weight: 650; }
 
 .thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
 .thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }

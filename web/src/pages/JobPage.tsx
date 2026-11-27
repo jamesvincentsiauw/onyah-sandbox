@@ -38,7 +38,7 @@ function nextStep(job: Job): Step | null {
 }
 
 // How the shown deadline was reached, in the API's own rules (docs/API.md, Jobs).
-function deadlineSource(job: Job): string {
+export function deadlineSource(job: Job): string {
   if (job.deadline_overridden) return 'Diatur manual, bukan dari add-on.';
   if (!job.raw_received_at) return '';
   const raw = dateTimeShort(job.raw_received_at);
@@ -54,7 +54,7 @@ function deadlineSource(job: Job): string {
   }
 }
 
-function packageText(pkg: Package | null): string {
+export function packageText(pkg: Package | null): string {
   if (!pkg) return 'Paket gak ketemu';
   if (pkg.service === 'single') return 'Satuan (1 video)';
   let validity = '';

@@ -169,3 +169,6 @@ export function waDisplay(raw: string): string {
   const groups = tail.length > 4 ? [tail.slice(0, -4), tail.slice(-4)] : [tail];
   return `+62 ${[head, ...groups].filter(Boolean).join('-')}`;
 }
+
+export const monthShort = (ymd: string) => fmt(ymd, { month: 'short' });
+export const dayNum = (ymd: string) => Number(ymd.slice(8, 10));

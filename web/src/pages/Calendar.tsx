@@ -1,226 +1,387 @@
-import { useMemo, useState } from 'react';
-import { api } from '../lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, errorMessage } from '../lib/api';
+import { dateLong, monthYear } from '../lib/format';
 import {
-  addDays, addMonths, dateDay, dateLong, daysInMonth, monthYear, startOfMonth,
-  startOfWeek, todayYmd, urgencyOf, weekday, weekdayShort,
-} from '../lib/format';
+  deadlineLabel, fromMinutes, gridDays, groupByDay, loadView, periodTitle, prefersReducedMotion,
+  rangeOf, saveView, shiftAnchor, useNow, type View,
+} from '../lib/calendar';
+import { useJobCache } from '../lib/useJobCache';
+import { useEventDrag, type DropTarget, type Resolver } from '../lib/useEventDrag';
 import type { Job } from '../lib/types';
-import { useLoad } from '../lib/useLoad';
-import { JobRow } from '../components/JobRow';
-import { Empty, ErrorBox, Loading } from '../components/States';
+import { ErrorBox } from '../components/States';
+import { TimeGrid } from '../components/cal/TimeGrid';
+import { MonthGrid } from '../components/cal/MonthGrid';
+import { Schedule } from '../components/cal/Schedule';
+import { EventSheet } from '../components/cal/EventSheet';
+import { CreateSheet } from '../components/cal/CreateSheet';
+import { ViewMenu } from '../components/cal/ViewMenu';
+import { Snackbar, type Snack } from '../components/cal/Snackbar';
 
-type View = 'week' | 'month';
-type Mark = 'late' | 'today' | 'later' | 'done';
+const STEP_WORD: Record<View, string> = {
+  schedule: 'Bulan', day: 'Hari', '3day': '3 hari', week: 'Minggu', month: 'Bulan',
+};
 
-const MARK_ORDER: Mark[] = ['late', 'today', 'later', 'done'];
-const MARK_LABEL: Record<Mark, string> = { late: 'Telat', today: 'Hari ini', later: 'Nanti', done: 'Selesai' };
+const EMPTY_TEXT: Record<Exclude<View, 'schedule'>, string> = {
+  day: 'Gak ada deadline di tanggal ini. Tap jam kosong buat catat video.',
+  '3day': 'Gak ada deadline di 3 hari ini. Tap jam kosong buat catat video.',
+  week: 'Gak ada deadline minggu ini. Tap jam kosong buat catat video.',
+  month: 'Gak ada deadline bulan ini. Tahan tanggal buat catat video.',
+};
 
-function markOf(job: Job, today: string): Mark {
-  if (job.status === 'delivered') return 'done';
-  const u = urgencyOf(job, today);
-  return u === 'late' ? 'late' : u === 'today' ? 'today' : 'later';
-}
-
-function daySummary(jobs: Job[], today: string): string {
-  if (jobs.length === 0) return 'gak ada deadline';
-  const counts = new Map<Mark, number>();
-  for (const j of jobs) counts.set(markOf(j, today), (counts.get(markOf(j, today)) ?? 0) + 1);
-  const parts = MARK_ORDER.filter((m) => counts.has(m)).map((m) => `${counts.get(m)} ${MARK_LABEL[m].toLowerCase()}`);
-  return `${jobs.length} video (${parts.join(', ')})`;
-}
-
-function JobList({ jobs }: { jobs: Job[] }) {
+function Chevron({ dir }: { dir: 'left' | 'right' }) {
   return (
-    <ul className="list">
-      {jobs.map((j) => (
-        <li key={j.id}>
-          <JobRow job={j} />
-        </li>
-      ))}
-    </ul>
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+      <path
+        d={dir === 'left' ? 'M12.5 4.5 7 10l5.5 5.5' : 'M7.5 4.5 13 10l-5.5 5.5'}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 
 export function Calendar() {
-  const today = todayYmd();
-  const [view, setView] = useState<View>('week');
-  // The selected day: the week view shows its week, the month view its month and its job list.
+  const now = useNow();
+  const today = now.ymd;
+  const [view, setViewState] = useState<View>(loadView);
   const [anchor, setAnchor] = useState(today);
+  const [schedTop, setSchedTop] = useState(today);
+  const [resetKey, setResetKey] = useState(0);
+  const [openJob, setOpenJob] = useState<Job | null>(null);
+  const [create, setCreate] = useState<{ date: string; time: string | null } | null>(null);
+  const [snack, setSnack] = useState<Snack | null>(null);
+  const snackSeq = useRef(0);
+  const cache = useJobCache();
+  const resolver = useRef<Resolver | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const slideRef = useRef<HTMLDivElement>(null);
 
-  const range = useMemo(() => {
-    if (view === 'week') {
-      const from = startOfWeek(anchor);
-      return { from, to: addDays(from, 6) };
-    }
-    const from = startOfMonth(anchor);
-    return { from, to: addDays(from, daysInMonth(anchor) - 1) };
-  }, [view, anchor]);
+  const showSnack = useCallback((text: string, action?: Snack['action']) => {
+    snackSeq.current += 1;
+    setSnack({ id: snackSeq.current, text, action });
+  }, []);
 
-  const jobs = useLoad(() => api<Job[]>(`/jobs?from=${range.from}&to=${range.to}`), [range.from, range.to]);
-  // While a new range loads the old data is still there; hide it so a day never reads "Kosong" by mistake.
-  const ready = jobs.data && !jobs.loading;
-
-  const byDay = useMemo(() => {
-    const m = new Map<string, Job[]>();
-    for (const j of jobs.data ?? []) {
-      if (!j.deadline_date) continue;
-      const list = m.get(j.deadline_date) ?? [];
-      list.push(j);
-      m.set(j.deadline_date, list);
-    }
-    for (const list of m.values()) {
-      list.sort((a, b) => (a.deadline_time ?? '99').localeCompare(b.deadline_time ?? '99'));
-    }
-    return m;
-  }, [jobs.data]);
-
-  function shift(dir: -1 | 1) {
-    if (view === 'week') {
-      setAnchor(addDays(anchor, dir * 7));
-      return;
-    }
-    const next = addMonths(anchor, dir);
-    setAnchor(startOfMonth(today) === next ? today : next);
+  function setView(v: View) {
+    // Leaving Jadwal keeps the date that was at the top of the list.
+    if (view === 'schedule') setAnchor(schedTop);
+    setViewState(v);
+    saveView(v);
   }
 
-  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(range.from, i));
-  const monthMarks = MARK_ORDER.filter((m) => (jobs.data ?? []).some((j) => j.deadline_date && markOf(j, today) === m));
+  function openDay(d: string) {
+    setAnchor(d);
+    setViewState('day');
+    saveView('day');
+  }
 
-  const title = view === 'week' ? `${dateDay(range.from)} s.d. ${dateDay(range.to)}` : monthYear(anchor);
-  const selectedJobs = byDay.get(anchor) ?? [];
+  const isGrid = view !== 'schedule';
+  const range = rangeOf(view, anchor);
+  const prevRange = rangeOf(view, shiftAnchor(view, anchor, -1, today));
+  const nextRange = rangeOf(view, shiftAnchor(view, anchor, 1, today));
+
+  useEffect(() => {
+    if (!isGrid) return;
+    cache.ensure(range);
+    cache.ensure(prevRange);
+    cache.ensure(nextRange);
+  }, [isGrid, range.from, range.to, prevRange.from, nextRange.to, cache.version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const state = cache.read(range);
+  const byDay = groupByDay(state.data ?? []);
+
+  // ---- Moving a deadline, and taking the move back ----
+
+  const isOverdue = (date: string, time: string | null) =>
+    date < today || (date === today && time !== null && time < now.hhmm);
+
+  async function undoMove(job: Job, prev: { date: string; time: string | null; overridden: boolean }) {
+    cache.placeLocal({
+      ...job, deadline_date: prev.date, deadline_time: prev.time, deadline_overridden: prev.overridden,
+      overdue: isOverdue(prev.date, prev.time),
+    });
+    // A computed deadline goes back through the API's own rule instead of being pinned by hand.
+    const body = prev.overridden ? { deadline_date: prev.date, deadline_time: prev.time } : { reset_deadline: true };
+    try {
+      await api<Job>(`/jobs/${job.id}`, { method: 'PATCH', body });
+      showSnack(`Deadline dikembalikan ke ${deadlineLabel(prev.date, prev.time)}`);
+    } catch (e) {
+      showSnack(errorMessage(e));
+    } finally {
+      cache.invalidate();
+    }
+  }
+
+  async function moveJob(job: Job, t: DropTarget) {
+    if (!job.deadline_date) return;
+    if (job.deadline_date === t.date && (job.deadline_time ?? null) === t.time) return;
+    const prev = { date: job.deadline_date, time: job.deadline_time, overridden: job.deadline_overridden };
+    const moved: Job = {
+      ...job, deadline_date: t.date, deadline_time: t.time, deadline_overridden: true, overdue: isOverdue(t.date, t.time),
+    };
+    cache.placeLocal(moved);
+    try {
+      await api<Job>(`/jobs/${job.id}`, { method: 'PATCH', body: { deadline_date: t.date, deadline_time: t.time } });
+      showSnack(`Deadline dipindah ke ${deadlineLabel(t.date, t.time)}`, { label: 'Urungkan', run: () => undoMove(moved, prev) });
+    } catch (e) {
+      cache.placeLocal(job);
+      showSnack(errorMessage(e));
+    } finally {
+      cache.invalidate();
+    }
+  }
+
+  const drag = useEventDrag({
+    resolver,
+    canDrag: (j) => j.status !== 'delivered',
+    onBlocked: () => showSnack('Video yang udah selesai gak bisa dipindah.'),
+    onDrop: moveJob,
+  });
+
+  // ---- Paging: buttons, swipe, and the short slide that shows which way time moved ----
+
+  function slideIn(dir: number, swiped: boolean) {
+    const el = slideRef.current;
+    if (!el) return;
+    if (prefersReducedMotion()) {
+      el.style.transition = '';
+      el.style.transform = '';
+      return;
+    }
+    const w = el.clientWidth;
+    el.style.transition = 'none';
+    el.style.transform = `translateX(${dir * (swiped ? w : w * 0.25)}px)`;
+    el.style.opacity = swiped ? '' : '0.4';
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        el.style.transition = 'transform 200ms ease-out, opacity 200ms ease-out';
+        el.style.transform = '';
+        el.style.opacity = '';
+      }),
+    );
+  }
+
+  function go(dir: 1 | -1, swiped = false) {
+    setAnchor((a) => shiftAnchor(view, a, dir, today));
+    slideIn(dir, swiped);
+  }
+
+  function goToday() {
+    const dir = anchor < today ? 1 : anchor > today ? -1 : 0;
+    setAnchor(today);
+    if (view === 'schedule') setResetKey((k) => k + 1);
+    else if (dir) slideIn(dir, false);
+  }
+
+  const goRef = useRef(go);
+  goRef.current = go;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    let sx = 0;
+    let sy = 0;
+    let dx = 0;
+    let axis: 'x' | 'y' | null = null;
+    let tracking = false;
+    const reduced = prefersReducedMotion();
+    const slide = () => slideRef.current;
+
+    const start = (e: TouchEvent) => {
+      tracking = viewRef.current !== 'schedule' && e.touches.length === 1;
+      axis = null;
+      dx = 0;
+      sx = e.touches[0]?.clientX ?? 0;
+      sy = e.touches[0]?.clientY ?? 0;
+    };
+    const move = (e: TouchEvent) => {
+      // While an event is being dragged the page must not scroll or page.
+      if (drag.isActive()) {
+        e.preventDefault();
+        tracking = false;
+        return;
+      }
+      if (!tracking) return;
+      const ddx = e.touches[0].clientX - sx;
+      const ddy = e.touches[0].clientY - sy;
+      if (!axis) {
+        if (Math.abs(ddx) < 10 && Math.abs(ddy) < 10) return;
+        axis = Math.abs(ddx) > Math.abs(ddy) ? 'x' : 'y';
+      }
+      if (axis !== 'x') return;
+      e.preventDefault();
+      dx = ddx;
+      const el = slide();
+      if (el && !reduced) {
+        el.style.transition = 'none';
+        el.style.transform = `translateX(${dx}px)`;
+      }
+    };
+    const end = () => {
+      if (!tracking || axis !== 'x') {
+        tracking = false;
+        return;
+      }
+      tracking = false;
+      const el = slide();
+      const w = vp.clientWidth;
+      if (Math.abs(dx) > Math.min(80, w * 0.2)) {
+        const dir = dx < 0 ? 1 : -1;
+        if (el && !reduced) {
+          el.style.transition = 'transform 140ms ease-in';
+          el.style.transform = `translateX(${-dir * w}px)`;
+          window.setTimeout(() => goRef.current(dir, true), 140);
+        } else goRef.current(dir, true);
+      } else if (el) {
+        el.style.transition = 'transform 160ms ease-out';
+        el.style.transform = '';
+      }
+    };
+    vp.addEventListener('touchstart', start, { passive: true });
+    vp.addEventListener('touchmove', move, { passive: false });
+    vp.addEventListener('touchend', end);
+    vp.addEventListener('touchcancel', end);
+    return () => {
+      vp.removeEventListener('touchstart', start);
+      vp.removeEventListener('touchmove', move);
+      vp.removeEventListener('touchend', end);
+      vp.removeEventListener('touchcancel', end);
+    };
+  }, [drag.isActive]);
+
+  // ---- Header text ----
+
+  let title: string;
+  let rangeText: string;
+  if (view === 'schedule') {
+    title = monthYear(schedTop);
+    rangeText = `Jadwal mulai ${dateLong(anchor)}`;
+  } else if (view === 'month') {
+    title = monthYear(anchor);
+    rangeText = `Bulan ${monthYear(anchor)}`;
+  } else {
+    const days = gridDays(view, anchor);
+    title = periodTitle(days[0], days[days.length - 1]);
+    rangeText = days.length === 1 ? dateLong(days[0]) : `${dateLong(days[0])} s.d. ${dateLong(days[days.length - 1])}`;
+  }
+
+  // New video from the "+" button: today when it is on screen, else the first day shown; next full hour.
+  function createFromFab() {
+    const shown = view === 'month' ? null : view === 'schedule' ? [anchor] : gridDays(view, anchor);
+    let date = today;
+    if (view === 'month') date = anchor.slice(0, 7) === today.slice(0, 7) ? today : anchor;
+    else if (shown && !shown.includes(today)) date = shown[0];
+    if (view === 'schedule' && anchor < today) date = today;
+    const hour = Math.min(23, Math.floor(now.minutes / 60) + 1);
+    setCreate({ date, time: view === 'month' ? null : fromMinutes(hour * 60) });
+  }
+
+  const showEmpty = isGrid && state.data !== null && !state.loading && state.data.every((j) => !j.deadline_date);
 
   return (
-    <main className="page">
-      <div className="page-head">
-        <h1>Kalender</h1>
-        <div className="seg" role="group" aria-label="Tampilan">
-          <button type="button" aria-pressed={view === 'week'} onClick={() => setView('week')}>
-            Minggu
-          </button>
-          <button type="button" aria-pressed={view === 'month'} onClick={() => setView('month')}>
-            Bulan
-          </button>
-        </div>
-      </div>
-
-      <div className="cal-toolbar">
-        <div className="cal-title">{title}</div>
-        <div className="cal-nav">
-          <button type="button" className="btn small" onClick={() => shift(-1)}>
-            {view === 'week' ? 'Minggu lalu' : 'Bulan lalu'}
-          </button>
-          <button type="button" className="btn small" onClick={() => setAnchor(today)}>
+    <main className="cal-page">
+      <header className="cal-head">
+        <h1 className="cal-title">
+          <span className="sr-only">Kalender, </span>
+          {title}
+        </h1>
+        <div className="cal-navgrp">
+          <button type="button" className="btn small" onClick={goToday}>
             Hari ini
           </button>
-          <button type="button" className="btn small" onClick={() => shift(1)}>
-            {view === 'week' ? 'Minggu depan' : 'Bulan depan'}
+          <button type="button" className="icon-btn" onClick={() => go(-1)} aria-label={`${STEP_WORD[view]} sebelumnya`}>
+            <Chevron dir="left" />
           </button>
+          <button type="button" className="icon-btn" onClick={() => go(1)} aria-label={`${STEP_WORD[view]} berikutnya`}>
+            <Chevron dir="right" />
+          </button>
+          {isGrid && state.loading && (
+            <span className="cal-status">
+              <span className="spinner" aria-hidden="true" />
+              Ngambil jadwal...
+            </span>
+          )}
         </div>
+        <ViewMenu view={view} onChange={setView} />
+      </header>
+      <p className="sr-only" aria-live="polite">
+        {rangeText}
+      </p>
+
+      <div className="cal-body" ref={viewportRef}>
+        {view === 'schedule' ? (
+          <Schedule
+            start={anchor}
+            today={today}
+            nowMin={now.minutes}
+            cache={cache}
+            resetKey={resetKey}
+            onOpenJob={setOpenJob}
+            onTitle={setSchedTop}
+          />
+        ) : (
+          <div className="cal-slide" ref={slideRef}>
+            {view === 'month' ? (
+              <MonthGrid
+                anchor={anchor}
+                byDay={byDay}
+                today={today}
+                drag={drag}
+                resolver={resolver}
+                onOpenDay={openDay}
+                onCreate={(date, time) => setCreate({ date, time })}
+              />
+            ) : (
+              <TimeGrid
+                days={gridDays(view, anchor)}
+                byDay={byDay}
+                today={today}
+                nowMin={now.minutes}
+                drag={drag}
+                resolver={resolver}
+                onOpenJob={setOpenJob}
+                onOpenDay={openDay}
+                onCreate={(date, time) => setCreate({ date, time })}
+              />
+            )}
+          </div>
+        )}
+        {isGrid && state.error && (
+          <div className="cal-overlay">
+            <ErrorBox message={state.error} onRetry={() => cache.retry(range)} />
+          </div>
+        )}
+        {showEmpty && <p className="cal-pill">{EMPTY_TEXT[view]}</p>}
       </div>
 
-      {jobs.error && <ErrorBox message={jobs.error} onRetry={jobs.reload} />}
-      {jobs.loading && <Loading label="Ngambil jadwal..." />}
+      <div className="cal-dock">
+        <button type="button" className="fab" onClick={createFromFab} aria-label="Catat video">
+          <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+            <path d="M13 5v16M5 13h16" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+          </svg>
+        </button>
+        <Snackbar snack={snack} onClose={() => setSnack(null)} />
+      </div>
 
-      {view === 'week' && ready && (
-        <>
-          {weekDays.every((d) => !byDay.has(d)) && (
-            <Empty>
-              Gak ada deadline minggu ini. Video yang raw-nya belum masuk belum punya deadline, jadi belum muncul di
-              kalender.
-            </Empty>
-          )}
-          <div className="agenda">
-            {weekDays.map((d) => {
-              const list = byDay.get(d) ?? [];
-              if (list.length === 0) {
-                return (
-                  <div key={d} className={'agenda-empty' + (d === today ? ' is-today' : '')}>
-                    <span>{dateDay(d)}</span>
-                    {d === today && <span className="tag today">Hari ini</span>}
-                    <span className="muted">Kosong</span>
-                  </div>
-                );
-              }
-              return (
-                <section key={d} className="agenda-day" aria-label={`${dateLong(d)}, ${list.length} video`}>
-                  <div className="agenda-head">
-                    <h2>{dateLong(d)}</h2>
-                    {d === today && <span className="tag today">Hari ini</span>}
-                    <span className="count num">{list.length}</span>
-                  </div>
-                  <JobList jobs={list} />
-                </section>
-              );
-            })}
-          </div>
-        </>
-      )}
-
-      {view === 'month' && ready && (
-        <>
-          <div className="month">
-            {Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(today), i)).map((d) => (
-              <div className="wd" key={d} aria-hidden="true">
-                {weekdayShort(d)}
-              </div>
-            ))}
-            {Array.from({ length: weekday(range.from) }, (_, i) => (
-              <span key={'pad' + i} className="pad" aria-hidden="true" />
-            ))}
-            {Array.from({ length: daysInMonth(anchor) }, (_, i) => {
-              const d = addDays(range.from, i);
-              const list = byDay.get(d) ?? [];
-              const marks = list.map((j) => markOf(j, today)).sort((a, b) => MARK_ORDER.indexOf(a) - MARK_ORDER.indexOf(b));
-              const cls = [list.length ? 'has' : 'none', d === today ? 'is-today' : ''].filter(Boolean).join(' ');
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  className={cls}
-                  aria-pressed={d === anchor}
-                  onClick={() => setAnchor(d)}
-                  aria-label={`${dateLong(d)}${d === today ? ' (hari ini)' : ''}: ${daySummary(list, today)}`}
-                >
-                  <span className="dn">{i + 1}</span>
-                  {list.length > 0 && (
-                    <span className="dots" aria-hidden="true">
-                      {marks.slice(0, 3).map((m, k) => (
-                        <span key={k} className={'dot ' + m} />
-                      ))}
-                      {list.length > 3 && <span className="more">+{list.length - 3}</span>}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {monthMarks.length > 0 && (
-            <div className="legend" aria-hidden="true">
-              {monthMarks.map((m) => (
-                <span key={m}>
-                  <i className={'dot ' + m} /> {MARK_LABEL[m]}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <section className="section" aria-live="polite">
-            <div className="section-head">
-              <h2>{dateLong(anchor)}</h2>
-              {selectedJobs.length > 0 && <span className="count num">{selectedJobs.length}</span>}
-            </div>
-            {selectedJobs.length > 0 ? (
-              <JobList jobs={selectedJobs} />
-            ) : (
-              <Empty>
-                {monthMarks.length > 0
-                  ? 'Gak ada deadline di tanggal ini. Tap tanggal yang ada titiknya buat lihat videonya.'
-                  : 'Bulan ini belum ada deadline. Deadline muncul setelah raw video masuk.'}
-              </Empty>
-            )}
-          </section>
-        </>
+      {openJob && <EventSheet job={openJob} today={today} onClose={() => setOpenJob(null)} />}
+      {create && (
+        <CreateSheet
+          date={create.date}
+          time={create.time}
+          onClose={() => setCreate(null)}
+          onCreated={(job) => {
+            setCreate(null);
+            cache.placeLocal(job);
+            cache.invalidate();
+            showSnack(
+              `Video dicatat untuk ${job.customer_name}, deadline ${job.deadline_date ? deadlineLabel(job.deadline_date, job.deadline_time) : 'belum ada'}`,
+            );
+          }}
+        />
       )}
     </main>
   );
