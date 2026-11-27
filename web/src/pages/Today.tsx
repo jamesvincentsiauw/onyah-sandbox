@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
-import { dateLong, dateShort, rupiah, serviceLabel } from '../lib/format';
+import { notifyDraftsChanged } from '../lib/drafts';
+import { addDays, dateLong, dateShort, rupiah, serviceLabel } from '../lib/format';
 import type { Job, Recap } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
 import { JobRow } from '../components/JobRow';
@@ -26,14 +27,40 @@ function JobSection({ title, jobs, showDate }: { title: string; jobs: Job[]; sho
   );
 }
 
+// The one line at the top: what needs Sonia now, built only from counts in the recap and job list.
+function focusLine(r: Recap, upcoming: Job[], openCount: number | null): { text: string; calm: boolean } {
+  const parts: string[] = [];
+  if (r.overdue.length) parts.push(`${r.overdue.length} video telat`);
+  if (r.due_today.length) parts.push(`${r.due_today.length} video deadline hari ini`);
+  if (parts.length) return { text: parts.join(', ') + '.', calm: false };
+
+  if (r.due_tomorrow.length) return { text: `Hari ini aman. ${r.due_tomorrow.length} video deadline besok.`, calm: true };
+  if (upcoming.length) {
+    return { text: `Hari ini aman. Deadline terdekat ${dateLong(upcoming[0].deadline_date!)}.`, calm: true };
+  }
+  if (r.waiting_raw.length) {
+    return { text: `Gak ada deadline 7 hari ke depan. ${r.waiting_raw.length} video nunggu raw dari pelanggan.`, calm: true };
+  }
+  if (r.preview_waiting_payment.length) {
+    return { text: `Gak ada deadline 7 hari ke depan. ${r.preview_waiting_payment.length} preview nunggu dibayar.`, calm: true };
+  }
+  if (openCount) return { text: 'Gak ada deadline 7 hari ke depan.', calm: true };
+  return { text: 'Gak ada video yang lagi jalan.', calm: true };
+}
+
 export function Today() {
   const recap = useLoad(() => api<Recap>('/recap'), []);
+  // Without from/to the API returns every undelivered job; "Berikutnya" is filtered from it here.
+  const open = useLoad(() => api<Job[]>('/jobs'), []);
 
   // Classify WhatsApp chats that went quiet, then refresh the draft count if anything changed.
   useEffect(() => {
     api<{ processed: number }>('/inbox/process', { method: 'POST' })
       .then((r) => {
-        if (r.processed > 0) recap.reload();
+        if (r.processed > 0) {
+          recap.reload();
+          notifyDraftsChanged();
+        }
       })
       .catch(() => {
         // Not worth an error on the home screen; the Inbox tab retries.
@@ -42,9 +69,25 @@ export function Today() {
   }, []);
 
   const r = recap.data;
-  const nothingDue =
-    r &&
-    r.overdue.length + r.due_today.length + r.due_tomorrow.length + r.waiting_raw.length + r.preview_waiting_payment.length === 0;
+  const openJobs = useMemo(() => open.data?.filter((j) => j.status !== 'delivered') ?? null, [open.data]);
+  const upcoming = useMemo(() => {
+    if (!r || !openJobs) return [];
+    const after = addDays(r.date, 1);
+    const until = addDays(r.date, 7);
+    return openJobs
+      .filter((j) => j.deadline_date && j.deadline_date > after && j.deadline_date <= until)
+      .sort((a, b) =>
+        (a.deadline_date! + (a.deadline_time ?? '99')).localeCompare(b.deadline_date! + (b.deadline_time ?? '99')),
+      );
+  }, [r, openJobs]);
+
+  // Open work counted from the job list when it loaded, else from the recap sections.
+  const recapOpen = r
+    ? r.overdue.length + r.due_today.length + r.due_tomorrow.length + r.waiting_raw.length + r.preview_waiting_payment.length
+    : 0;
+  const openCount = openJobs ? openJobs.length : null;
+  const noOpenWork = r && (openCount ?? recapOpen) === 0 && recapOpen === 0;
+  const focus = r ? focusLine(r, upcoming, openCount ?? recapOpen) : null;
 
   return (
     <main className="page">
@@ -60,6 +103,12 @@ export function Today() {
 
       {r && (
         <>
+          {focus && !noOpenWork && (
+            <p className={'focus' + (focus.calm ? ' calm' : '')} role="status">
+              {focus.text}
+            </p>
+          )}
+
           {r.pending_drafts > 0 && (
             <Link to="/inbox" className="banner">
               <span>
@@ -69,11 +118,7 @@ export function Today() {
             </Link>
           )}
 
-          <JobSection title="Telat" jobs={r.overdue} showDate />
-          <JobSection title="Deadline hari ini" jobs={r.due_today} />
-          <JobSection title="Deadline besok" jobs={r.due_tomorrow} />
-
-          {nothingDue && (
+          {noOpenWork && (
             <Empty
               action={
                 <Link to="/pelanggan" className="btn small">
@@ -81,8 +126,17 @@ export function Today() {
                 </Link>
               }
             >
-              Belum ada deadline hari ini dan besok, dan gak ada video yang telat.
+              Gak ada video yang lagi jalan. Order baru dari WhatsApp muncul di Inbox, atau catat sendiri dari
+              halaman pelanggan.
             </Empty>
+          )}
+
+          <JobSection title="Telat" jobs={r.overdue} showDate />
+          <JobSection title="Deadline hari ini" jobs={r.due_today} />
+          <JobSection title="Deadline besok" jobs={r.due_tomorrow} />
+          <JobSection title="Berikutnya" jobs={upcoming} showDate />
+          {open.error && (
+            <ErrorBox message={`Deadline 7 hari ke depan gagal dimuat. ${open.error}`} onRetry={open.reload} />
           )}
 
           <JobSection title="Nunggu raw dari pelanggan" jobs={r.waiting_raw} />

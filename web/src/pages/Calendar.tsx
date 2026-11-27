@@ -1,64 +1,50 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import {
-  addDays, addMonths, addonLabel, dateDay, daysInMonth, jobTitle, monthYear, startOfMonth,
-  startOfWeek, todayYmd, urgencyOf, weekday, weekdayShort, type Urgency,
+  addDays, addMonths, dateDay, dateLong, daysInMonth, monthYear, startOfMonth,
+  startOfWeek, todayYmd, urgencyOf, weekday, weekdayShort,
 } from '../lib/format';
 import type { Job } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
-import { jobPath } from '../components/JobRow';
+import { JobRow } from '../components/JobRow';
 import { Empty, ErrorBox, Loading } from '../components/States';
 
 type View = 'week' | 'month';
+type Mark = 'late' | 'today' | 'later' | 'done';
 
-function useWide(): boolean {
-  const query = '(min-width: 900px)';
-  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
-  useEffect(() => {
-    const m = window.matchMedia(query);
-    const on = () => setWide(m.matches);
-    m.addEventListener('change', on);
-    return () => m.removeEventListener('change', on);
-  }, []);
-  return wide;
-}
+const MARK_ORDER: Mark[] = ['late', 'today', 'later', 'done'];
+const MARK_LABEL: Record<Mark, string> = { late: 'Telat', today: 'Hari ini', later: 'Nanti', done: 'Selesai' };
 
-function hourOf(job: Job): number | null {
-  return job.deadline_time ? Number(job.deadline_time.slice(0, 2)) : null;
-}
-
-function chipClass(job: Job, today: string): string {
-  if (job.status === 'delivered') return 'chip done';
+function markOf(job: Job, today: string): Mark {
+  if (job.status === 'delivered') return 'done';
   const u = urgencyOf(job, today);
-  return 'chip' + (u === 'late' ? ' late' : u === 'today' ? ' today' : ' later');
+  return u === 'late' ? 'late' : u === 'today' ? 'today' : 'later';
 }
 
-function Chip({ job, today }: { job: Job; today: string }) {
+function daySummary(jobs: Job[], today: string): string {
+  if (jobs.length === 0) return 'gak ada deadline';
+  const counts = new Map<Mark, number>();
+  for (const j of jobs) counts.set(markOf(j, today), (counts.get(markOf(j, today)) ?? 0) + 1);
+  const parts = MARK_ORDER.filter((m) => counts.has(m)).map((m) => `${counts.get(m)} ${MARK_LABEL[m].toLowerCase()}`);
+  return `${jobs.length} video (${parts.join(', ')})`;
+}
+
+function JobList({ jobs }: { jobs: Job[] }) {
   return (
-    <Link to={jobPath(job)} className={chipClass(job, today)}>
-      <span className="ellipsis">
-        {job.deadline_time && <b>{job.deadline_time} </b>}
-        {jobTitle(job)}
-      </span>
-      <span className="ellipsis">
-        {job.customer_name} · {addonLabel[job.addon]}
-      </span>
-    </Link>
+    <ul className="list">
+      {jobs.map((j) => (
+        <li key={j.id}>
+          <JobRow job={j} />
+        </li>
+      ))}
+    </ul>
   );
-}
-
-function dotsFor(jobs: Job[], today: string) {
-  const urgencies: Urgency[] = jobs.filter((j) => j.status !== 'delivered').map((j) => urgencyOf(j, today));
-  return urgencies.slice(0, 3).map((u, i) => (
-    <span key={i} className={'dot' + (u === 'late' ? ' late' : u === 'today' ? ' today' : ' later')} />
-  ));
 }
 
 export function Calendar() {
   const today = todayYmd();
-  const wide = useWide();
   const [view, setView] = useState<View>('week');
+  // The selected day: the week view shows its week, the month view its month and its job list.
   const [anchor, setAnchor] = useState(today);
 
   const range = useMemo(() => {
@@ -71,6 +57,8 @@ export function Calendar() {
   }, [view, anchor]);
 
   const jobs = useLoad(() => api<Job[]>(`/jobs?from=${range.from}&to=${range.to}`), [range.from, range.to]);
+  // While a new range loads the old data is still there; hide it so a day never reads "Kosong" by mistake.
+  const ready = jobs.data && !jobs.loading;
 
   const byDay = useMemo(() => {
     const m = new Map<string, Job[]>();
@@ -87,29 +75,19 @@ export function Calendar() {
   }, [jobs.data]);
 
   function shift(dir: -1 | 1) {
-    setAnchor(view === 'week' ? addDays(anchor, dir * 7) : addMonths(anchor, dir));
+    if (view === 'week') {
+      setAnchor(addDays(anchor, dir * 7));
+      return;
+    }
+    const next = addMonths(anchor, dir);
+    setAnchor(startOfMonth(today) === next ? today : next);
   }
 
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(range.from, i));
-  const columns = view === 'week' ? (wide ? weekDays : [anchor]) : [];
+  const monthMarks = MARK_ORDER.filter((m) => (jobs.data ?? []).some((j) => j.deadline_date && markOf(j, today) === m));
 
-  const hourRange = useMemo(() => {
-    let lo = 8;
-    let hi = 21;
-    for (const d of columns) {
-      for (const j of byDay.get(d) ?? []) {
-        const h = hourOf(j);
-        if (h === null) continue;
-        lo = Math.min(lo, h);
-        hi = Math.max(hi, h);
-      }
-    }
-    return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
-  }, [columns, byDay]);
-
-  const title = view === 'week'
-    ? `${dateDay(range.from)} s.d. ${dateDay(range.to)}`
-    : monthYear(anchor);
+  const title = view === 'week' ? `${dateDay(range.from)} s.d. ${dateDay(range.to)}` : monthYear(anchor);
+  const selectedJobs = byDay.get(anchor) ?? [];
 
   return (
     <main className="page">
@@ -140,110 +118,109 @@ export function Calendar() {
         </div>
       </div>
 
-      <div className="legend" aria-hidden="true">
-        <span><i className="dot late" /> Telat</span>
-        <span><i className="dot today" /> Hari ini</span>
-        <span><i className="dot later" /> Nanti</span>
-      </div>
-
       {jobs.error && <ErrorBox message={jobs.error} onRetry={jobs.reload} />}
-      {jobs.loading && !jobs.data && <Loading label="Ngambil jadwal..." />}
+      {jobs.loading && <Loading label="Ngambil jadwal..." />}
 
-      {view === 'week' && (
+      {view === 'week' && ready && (
         <>
-          {!wide && (
-            <div className="daystrip" role="group" aria-label="Pilih hari">
-              {weekDays.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  aria-pressed={d === anchor}
-                  className={d === today ? 'is-today' : undefined}
-                  onClick={() => setAnchor(d)}
-                >
-                  <span className="dw">{weekdayShort(d)}</span>
-                  <span className="dn">{Number(d.slice(8))}</span>
-                  <span className="dots">{dotsFor(byDay.get(d) ?? [], today)}</span>
-                </button>
-              ))}
-            </div>
+          {weekDays.every((d) => !byDay.has(d)) && (
+            <Empty>
+              Gak ada deadline minggu ini. Video yang raw-nya belum masuk belum punya deadline, jadi belum muncul di
+              kalender.
+            </Empty>
           )}
-
-          {jobs.data && (
-            <div className="hours" style={{ ['--cols' as string]: columns.length }}>
-              {wide && (
-                <div className="hours-row head">
-                  <div />
-                  {columns.map((d) => (
-                    <div key={d} style={d === today ? { color: 'var(--accent)' } : undefined}>
-                      {weekdayShort(d)} {Number(d.slice(8))}
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="hours-row">
-                <div className="h">Tanpa jam</div>
-                {columns.map((d) => (
-                  <div className="cell" key={d}>
-                    {(byDay.get(d) ?? []).filter((j) => !j.deadline_time).map((j) => (
-                      <Chip key={j.id} job={j} today={today} />
-                    ))}
+          <div className="agenda">
+            {weekDays.map((d) => {
+              const list = byDay.get(d) ?? [];
+              if (list.length === 0) {
+                return (
+                  <div key={d} className={'agenda-empty' + (d === today ? ' is-today' : '')}>
+                    <span>{dateDay(d)}</span>
+                    {d === today && <span className="tag today">Hari ini</span>}
+                    <span className="muted">Kosong</span>
                   </div>
-                ))}
-              </div>
-              {hourRange.map((h) => (
-                <div className="hours-row" key={h}>
-                  <div className="h">{String(h).padStart(2, '0')}:00</div>
-                  {columns.map((d) => (
-                    <div className="cell" key={d}>
-                      {(byDay.get(d) ?? []).filter((j) => hourOf(j) === h).map((j) => (
-                        <Chip key={j.id} job={j} today={today} />
-                      ))}
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {jobs.data && columns.every((d) => (byDay.get(d) ?? []).length === 0) && (
-            <Empty>{wide ? 'Gak ada deadline minggu ini.' : `Gak ada deadline di ${dateDay(anchor)}.`}</Empty>
-          )}
+                );
+              }
+              return (
+                <section key={d} className="agenda-day" aria-label={`${dateLong(d)}, ${list.length} video`}>
+                  <div className="agenda-head">
+                    <h2>{dateLong(d)}</h2>
+                    {d === today && <span className="tag today">Hari ini</span>}
+                    <span className="count num">{list.length}</span>
+                  </div>
+                  <JobList jobs={list} />
+                </section>
+              );
+            })}
+          </div>
         </>
       )}
 
-      {view === 'month' && jobs.data && (
-        <div className="month">
-          {Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(today), i)).map((d) => (
-            <div className="wd" key={d}>
-              {weekdayShort(d)}
+      {view === 'month' && ready && (
+        <>
+          <div className="month">
+            {Array.from({ length: 7 }, (_, i) => addDays(startOfWeek(today), i)).map((d) => (
+              <div className="wd" key={d} aria-hidden="true">
+                {weekdayShort(d)}
+              </div>
+            ))}
+            {Array.from({ length: weekday(range.from) }, (_, i) => (
+              <span key={'pad' + i} className="pad" aria-hidden="true" />
+            ))}
+            {Array.from({ length: daysInMonth(anchor) }, (_, i) => {
+              const d = addDays(range.from, i);
+              const list = byDay.get(d) ?? [];
+              const marks = list.map((j) => markOf(j, today)).sort((a, b) => MARK_ORDER.indexOf(a) - MARK_ORDER.indexOf(b));
+              const cls = [list.length ? 'has' : 'none', d === today ? 'is-today' : ''].filter(Boolean).join(' ');
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  className={cls}
+                  aria-pressed={d === anchor}
+                  onClick={() => setAnchor(d)}
+                  aria-label={`${dateLong(d)}${d === today ? ' (hari ini)' : ''}: ${daySummary(list, today)}`}
+                >
+                  <span className="dn">{i + 1}</span>
+                  {list.length > 0 && (
+                    <span className="dots" aria-hidden="true">
+                      {marks.slice(0, 3).map((m, k) => (
+                        <span key={k} className={'dot ' + m} />
+                      ))}
+                      {list.length > 3 && <span className="more">+{list.length - 3}</span>}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {monthMarks.length > 0 && (
+            <div className="legend" aria-hidden="true">
+              {monthMarks.map((m) => (
+                <span key={m}>
+                  <i className={'dot ' + m} /> {MARK_LABEL[m]}
+                </span>
+              ))}
             </div>
-          ))}
-          {Array.from({ length: weekday(range.from) }, (_, i) => (
-            <button key={'pad' + i} type="button" className="out" tabIndex={-1} aria-hidden="true" />
-          ))}
-          {Array.from({ length: daysInMonth(anchor) }, (_, i) => {
-            const d = addDays(range.from, i);
-            const list = byDay.get(d) ?? [];
-            const open = list.filter((j) => j.status !== 'delivered').length;
-            return (
-              <button
-                key={d}
-                type="button"
-                className={d === today ? 'is-today' : undefined}
-                onClick={() => {
-                  setAnchor(d);
-                  setView('week');
-                }}
-                aria-label={`${dateDay(d)}, ${open} video belum selesai`}
-              >
-                <span className="dn">{i + 1}</span>
-                <span className="dots">{dotsFor(list, today)}</span>
-                {open > 3 && <span className="more">+{open - 3}</span>}
-              </button>
-            );
-          })}
-        </div>
+          )}
+
+          <section className="section" aria-live="polite">
+            <div className="section-head">
+              <h2>{dateLong(anchor)}</h2>
+              {selectedJobs.length > 0 && <span className="count num">{selectedJobs.length}</span>}
+            </div>
+            {selectedJobs.length > 0 ? (
+              <JobList jobs={selectedJobs} />
+            ) : (
+              <Empty>
+                {monthMarks.length > 0
+                  ? 'Gak ada deadline di tanggal ini. Tap tanggal yang ada titiknya buat lihat videonya.'
+                  : 'Bulan ini belum ada deadline. Deadline muncul setelah raw video masuk.'}
+              </Empty>
+            )}
+          </section>
+        </>
       )}
     </main>
   );

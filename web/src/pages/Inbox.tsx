@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../lib/api';
+import { notifyDraftsChanged } from '../lib/drafts';
 import { dateTimeShort, draftKindLabel } from '../lib/format';
 import type { Conversation, Draft } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
@@ -12,8 +13,8 @@ import { Empty, ErrorBox, Loading } from '../components/States';
 type Tab = 'drafts' | 'chats';
 
 function DraftCard({
-  draft, onOpen, onDismissed,
-}: { draft: Draft; onOpen: () => void; onDismissed: () => void }) {
+  draft, primary, onOpen, onDismissed,
+}: { draft: Draft; primary: boolean; onOpen: () => void; onDismissed: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const who = draft.customer.name ?? draft.customer.wa_number ?? 'Pengirim belum dikenal';
@@ -49,7 +50,7 @@ function DraftCard({
         </p>
       )}
       <div className="btn-row">
-        <button type="button" className="btn primary" onClick={onOpen} disabled={busy}>
+        <button type="button" className={primary ? 'btn primary' : 'btn'} onClick={onOpen} disabled={busy}>
           Cek dan simpan
         </button>
         <button type="button" className="btn ghost" onClick={dismiss} disabled={busy}>
@@ -72,20 +73,40 @@ export function Inbox() {
   const [checking, setChecking] = useState(false);
   const [checkNote, setCheckNote] = useState<string | null>(null);
 
-  async function checkNew() {
+  // Read WhatsApp chats that went quiet. Runs once when Inbox opens and again on "Cek chat baru";
+  // the automatic run only speaks up when it found something or failed.
+  async function checkNew(manual: boolean) {
     setChecking(true);
-    setCheckNote(null);
+    if (manual) setCheckNote(null);
     try {
       const r = await api<{ processed: number }>('/inbox/process', { method: 'POST' });
-      setCheckNote(r.processed > 0 ? `${r.processed} percakapan baru dibaca.` : 'Gak ada chat baru yang perlu dibaca.');
-      drafts.reload();
-      if (tab === 'chats') chats.reload();
+      if (r.processed > 0) {
+        setCheckNote(`${r.processed} percakapan baru dibaca.`);
+        drafts.reload();
+        if (tab === 'chats') chats.reload();
+        notifyDraftsChanged();
+      } else if (manual) {
+        setCheckNote('Gak ada chat baru yang perlu dibaca.');
+      }
     } catch (e) {
-      setCheckNote(errorMessage(e));
+      setCheckNote(`Chat baru gagal dibaca. ${errorMessage(e)}`);
     } finally {
       setChecking(false);
     }
   }
+
+  useEffect(() => {
+    checkNew(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function draftsChanged() {
+    drafts.reload();
+    notifyDraftsChanged();
+  }
+
+  // One glowing button per screen: the next draft to check, or "Tempel chat" when none is shown.
+  const draftsShown = tab === 'drafts' && (drafts.data?.length ?? 0) > 0;
 
   return (
     <main className="page">
@@ -94,43 +115,44 @@ export function Inbox() {
           <h1>Inbox</h1>
           <p className="sub">Draft dari chat. Gak ada yang tersimpan sebelum kamu cek.</p>
         </div>
-        <div className="btn-row">
-          <button type="button" className="btn primary" onClick={() => setPasting(true)}>
-            Tempel chat
+        <button type="button" className={draftsShown ? 'btn' : 'btn primary'} onClick={() => setPasting(true)}>
+          Tempel chat
+        </button>
+      </div>
+
+      <div className="inbox-bar">
+        <div className="seg" role="group" aria-label="Isi inbox">
+          <button type="button" aria-pressed={tab === 'drafts'} onClick={() => setTab('drafts')}>
+            Perlu dicek{drafts.data ? ` (${drafts.data.length})` : ''}
           </button>
-          <button type="button" className="btn" onClick={checkNew} disabled={checking}>
-            {checking ? 'Membaca...' : 'Cek chat baru'}
+          <button type="button" aria-pressed={tab === 'chats'} onClick={() => setTab('chats')}>
+            Semua chat
           </button>
         </div>
+        <button type="button" className="btn ghost small" onClick={() => checkNew(true)} disabled={checking}>
+          {checking ? 'Membaca chat...' : 'Cek chat baru'}
+        </button>
       </div>
       {checkNote && <p className="ok-note" role="status">{checkNote}</p>}
-
-      <div className="seg" role="group" aria-label="Isi inbox" style={{ alignSelf: 'flex-start' }}>
-        <button type="button" aria-pressed={tab === 'drafts'} onClick={() => setTab('drafts')}>
-          Perlu dicek{drafts.data ? ` (${drafts.data.length})` : ''}
-        </button>
-        <button type="button" aria-pressed={tab === 'chats'} onClick={() => setTab('chats')}>
-          Semua chat
-        </button>
-      </div>
 
       {tab === 'drafts' && (
         <>
           {drafts.error && <ErrorBox message={drafts.error} onRetry={drafts.reload} />}
           {drafts.loading && !drafts.data && <Loading label="Ngambil draft..." />}
           {drafts.data && drafts.data.length === 0 && (
-            <Empty
-              action={
-                <button type="button" className="btn small" onClick={() => setPasting(true)}>
-                  Tempel chat
-                </button>
-              }
-            >
-              Semua draft udah dicek. Chat WhatsApp baru muncul di sini setelah dibaca, atau tempel chat sendiri.
+            <Empty>
+              Semua draft udah dicek. Chat WhatsApp baru dibaca otomatis tiap Inbox dibuka, lalu muncul di sini jadi
+              draft. Chat dari tempat lain bisa ditempel lewat Tempel chat.
             </Empty>
           )}
-          {drafts.data?.map((d) => (
-            <DraftCard key={d.id} draft={d} onOpen={() => setConfirming(d)} onDismissed={drafts.reload} />
+          {drafts.data?.map((d, i) => (
+            <DraftCard
+              key={d.id}
+              draft={d}
+              primary={i === 0}
+              onOpen={() => setConfirming(d)}
+              onDismissed={draftsChanged}
+            />
           ))}
         </>
       )}
@@ -147,7 +169,7 @@ export function Inbox() {
               <div className="card-head">
                 <h3>
                   {c.customer.id ? (
-                    <Link to={`/pelanggan/${c.customer.id}`}>{c.customer.name ?? c.customer.wa_number}</Link>
+                    <Link className="tap-link" to={`/pelanggan/${c.customer.id}`}>{c.customer.name ?? c.customer.wa_number}</Link>
                   ) : (
                     c.customer.name ?? c.customer.wa_number ?? 'Pengirim belum dikenal'
                   )}
@@ -165,7 +187,7 @@ export function Inbox() {
           onClose={() => setPasting(false)}
           onCreated={(d) => {
             setPasting(false);
-            drafts.reload();
+            draftsChanged();
             setConfirming(d);
           }}
         />
@@ -176,7 +198,7 @@ export function Inbox() {
           onClose={() => setConfirming(null)}
           onDone={() => {
             setConfirming(null);
-            drafts.reload();
+            draftsChanged();
           }}
         />
       )}

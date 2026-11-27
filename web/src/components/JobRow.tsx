@@ -11,9 +11,11 @@ type Props = {
   // In a list already grouped by day the date is redundant; elsewhere the left column shows it.
   showDate?: boolean;
   showCustomer?: boolean;
+  // Extra fact for this list only, e.g. "Satuan" on a customer page.
+  note?: string;
 };
 
-export function JobRow({ job, showDate = false, showCustomer = true }: Props) {
+export function JobRow({ job, showDate = false, showCustomer = true, note }: Props) {
   const today = todayYmd();
   const urgency = urgencyOf(job, today);
 
@@ -41,6 +43,7 @@ export function JobRow({ job, showDate = false, showCustomer = true }: Props) {
         <div className="job-meta">
           {showCustomer && <span>{job.customer_name}</span>}
           <span className="addon">{addonLabel[job.addon]}</span>
+          {note && <span>{note}</span>}
           <span>{statusLabel[job.status]}</span>
           {urgency === 'late' && <span className="tag late">Telat</span>}
           {urgency === 'today' && <span className="tag today">Hari ini</span>}

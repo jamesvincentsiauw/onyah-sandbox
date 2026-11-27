@@ -135,6 +135,37 @@ export function urgencyOf(job: Job, today: string): Urgency {
   return job.deadline_date ? 'later' : 'none';
 }
 
+// Calendar date of an instant in the business timezone.
+export function ymdOf(iso: string): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(iso));
+}
+
+// Untitled videos are named from fields they always have, so two of them still read apart.
 export function jobTitle(job: Job): string {
-  return job.title.trim() || 'Video tanpa judul';
+  return job.title.trim() || `Video ${addonLabel[job.addon]}, ${dateShort(ymdOf(job.created_at))}`;
+}
+
+// Short status names for the stepper, where five labels share one row.
+export const statusStep: Record<JobStatus, string> = {
+  waiting_raw: 'Nunggu raw',
+  editing: 'Diedit',
+  revision: 'Revisi',
+  preview_sent: 'Preview terkirim',
+  delivered: 'Selesai',
+};
+
+// WhatsApp numbers are stored as digits ("6281282282499"); a local "0812..." is read as +62.
+export function waDigits(raw: string): string {
+  const d = raw.replace(/\D/g, '');
+  return d.startsWith('0') ? '62' + d.slice(1) : d;
+}
+
+export function waDisplay(raw: string): string {
+  const d = waDigits(raw);
+  if (!d.startsWith('62') || d.length < 9) return d ? '+' + d : raw;
+  const rest = d.slice(2);
+  const head = rest.slice(0, 3);
+  const tail = rest.slice(3);
+  const groups = tail.length > 4 ? [tail.slice(0, -4), tail.slice(-4)] : [tail];
+  return `+62 ${[head, ...groups].filter(Boolean).join('-')}`;
 }

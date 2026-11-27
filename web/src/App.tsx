@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Route, Routes } from 'react-router-dom';
+import { NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { api, onUnauthorized } from './lib/api';
 import { AuthContext } from './lib/auth';
-import type { User } from './lib/types';
+import { onDraftsChanged } from './lib/drafts';
+import type { Draft, User } from './lib/types';
 import { Loading } from './components/States';
 import { Login } from './pages/Login';
 import { Today } from './pages/Today';
@@ -12,6 +13,31 @@ import { Customers } from './pages/Customers';
 import { CustomerPage } from './pages/CustomerPage';
 import { JobPage } from './pages/JobPage';
 import { SettingsPage } from './pages/SettingsPage';
+
+// Pending draft count for the Inbox tab. Refreshed on every route change and whenever a page
+// reports that drafts changed. A failed fetch keeps the last known count instead of flashing 0.
+function usePendingDrafts(enabled: boolean): number {
+  const { pathname } = useLocation();
+  const [count, setCount] = useState(0);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => (enabled ? onDraftsChanged(() => setTick((t) => t + 1)) : undefined), [enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    api<Draft[]>('/drafts?status=pending')
+      .then((d) => {
+        if (live) setCount(d.length);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [enabled, pathname, tick]);
+
+  return count;
+}
 
 const NAV = [
   { to: '/', label: 'Hari ini', end: true },
@@ -25,6 +51,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
   const [sessionMsg, setSessionMsg] = useState<string | null>(null);
+  const pending = usePendingDrafts(user !== null);
 
   useEffect(() => {
     onUnauthorized(() => {
@@ -64,8 +91,18 @@ export function App() {
           <ul>
             {NAV.map((n) => (
               <li key={n.to}>
-                <NavLink to={n.to} end={n.end} className={({ isActive }) => (isActive ? 'active' : undefined)}>
+                <NavLink
+                  to={n.to}
+                  end={n.end}
+                  className={({ isActive }) => (isActive ? 'active' : undefined)}
+                  aria-label={n.to === '/inbox' && pending > 0 ? `Inbox, ${pending} draft perlu dicek` : undefined}
+                >
                   {n.label}
+                  {n.to === '/inbox' && pending > 0 && (
+                    <span className="nav-badge num" aria-hidden="true">
+                      {pending > 99 ? '99+' : pending}
+                    </span>
+                  )}
                 </NavLink>
               </li>
             ))}

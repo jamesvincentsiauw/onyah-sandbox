@@ -181,7 +181,8 @@ function PushCard() {
           </p>
           <div className="btn-row">
             {!on && (
-              <button type="button" className="btn primary" onClick={enable} disabled={busy !== null}>
+              // Not primary: "Simpan pengaturan" is this screen's one glowing button.
+              <button type="button" className="btn" onClick={enable} disabled={busy !== null}>
                 {busy === 'enable' ? 'Menyalakan...' : 'Nyalakan notifikasi'}
               </button>
             )}

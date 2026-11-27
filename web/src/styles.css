@@ -24,7 +24,7 @@
   --wash: #f9d5ea;
   --surface: #ffffff;
   --ink: #1f1a1d;
-  --ink-2: #6e6570;
+  --ink-2: #625a64;
   --heading: #a3326a;
   --line: #f3d9e6;
   --line-strong: #e7bcd1;
@@ -43,7 +43,7 @@
   --today-bg: #fce1ec;
   --later: #24427a;
   --later-bg: #e3ecfb;
-  --later-dot: #a9c3f0;
+  --later-dot: #6f8fc9;
   --warn: #5c4500;
   --warn-bg: #fbf0c9;          /* butter yellow from the reference: warnings only */
   --focus: #e8578f;
@@ -205,7 +205,24 @@ p { margin: 0; }
   background: var(--accent);
 }
 
+.nav-badge {
+  position: absolute;
+  top: 5px;
+  left: calc(50% + 15px);
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--accent-strong);
+  color: var(--accent-ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
 @media (min-width: 900px) {
+  .nav-badge { position: static; margin-left: 6px; }
   .shell { padding-bottom: 24px; padding-top: calc(var(--nav-h) + var(--safe-top)); }
   .nav { top: 0; bottom: auto; border-top: 0; border-bottom: 1px solid var(--line); padding-bottom: 0; }
   .nav ul { max-width: 960px; grid-template-columns: repeat(5, max-content); gap: 8px; padding: 0 16px; }
@@ -213,6 +230,12 @@ p { margin: 0; }
   .nav a.active::after { top: auto; bottom: 0; border-radius: 3px 3px 0 0; }
   .page { max-width: 960px; }
 }
+
+/* The one line on Hari ini that says what needs attention now. Red when something is late or
+   due today, plain ink when the day is calm. */
+
+.focus { font-size: 1.35rem; font-weight: 700; line-height: 1.3; color: var(--late); }
+.focus.calm { color: var(--ink); }
 
 /* Sections and lists */
 
@@ -330,7 +353,7 @@ p { margin: 0; }
 .btn.danger { color: var(--late); border-color: color-mix(in srgb, var(--late) 40%, var(--line)); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
 .btn.block { width: 100%; }
-.btn.small { min-height: 36px; padding: 0 12px; font-size: 0.9rem; }
+.btn.small { min-height: var(--tap); padding: 0 12px; font-size: 0.9rem; }
 
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-row > .btn { flex: 1 1 auto; }
@@ -389,8 +412,8 @@ textarea { min-height: 96px; resize: vertical; }
 .kv dt { color: var(--ink-2); }
 .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 
-.meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
-.meter > span { display: block; height: 100%; background: var(--ink-2); }
+.meter { height: 8px; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 4px; overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); }
 
 /* States */
 
@@ -512,7 +535,7 @@ textarea { min-height: 96px; resize: vertical; }
   gap: 3px;
 }
 .seg button {
-  min-height: 38px;
+  min-height: 40px;
   padding: 0 16px;
   border: 0;
   border-radius: 999px;
@@ -524,24 +547,52 @@ textarea { min-height: 96px; resize: vertical; }
 }
 .seg button[aria-pressed='true'] { background: var(--accent-strong); color: var(--accent-ink); }
 
-/* Status picker on the job page */
+/* Status stepper on the job page: five steps in one row, the current one filled. */
 
-.status-list { display: flex; flex-direction: column; gap: 6px; }
-.status-list button {
+.stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+.stepper li {
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
   align-items: center;
+  gap: 6px;
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  color: var(--ink-2);
+  min-width: 0;
+}
+.stepper .bar { width: 100%; height: 6px; border-radius: 3px; background: var(--line-strong); }
+.stepper li.done .bar { background: var(--accent); }
+.stepper li.current .bar { background: var(--accent-strong); }
+.stepper li.current { color: var(--ink); font-weight: 700; }
+
+.status-other { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.toggle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
   min-height: var(--tap);
-  padding: 0 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--ink);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.status-list button[aria-pressed='true'] { border-color: var(--accent-strong); box-shadow: inset 0 0 0 1px var(--accent-strong); background: var(--accent-soft); font-weight: 700; }
+.toggle-head .hint-r { color: var(--accent-strong); font-weight: 600; font-size: 0.9rem; }
+
+.big-date { font-size: 1.6rem; font-weight: 750; line-height: 1.15; letter-spacing: -0.01em; }
 
 /* Chat bubbles in drafts and inbox */
 
@@ -567,86 +618,59 @@ textarea { min-height: 96px; resize: vertical; }
 .cal-nav { display: flex; align-items: center; gap: 4px; }
 .cal-title { font-weight: 700; font-size: 1.05rem; min-width: 0; }
 
-.daystrip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-.daystrip button {
+/* Week agenda: one block per day. Days with deadlines get a heading and call-sheet rows;
+   empty days shrink to one muted line so a quiet week stays short. */
+
+.agenda { display: flex; flex-direction: column; gap: 4px; }
+.agenda-day { margin: 8px 0; }
+.agenda-day { display: flex; flex-direction: column; gap: 6px; }
+.agenda-head { display: flex; align-items: baseline; gap: 8px; }
+.agenda-head h2 { text-transform: capitalize; }
+.agenda-head .count { margin-left: auto; color: var(--ink-2); font-size: 0.9rem; }
+.agenda-empty {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  min-height: 56px;
-  padding: 6px 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius);
+  font-size: 0.9rem;
 }
-.daystrip button .dw { font-size: 0.72rem; color: var(--ink-2); text-transform: capitalize; }
-.daystrip button .dn { font-weight: 700; font-variant-numeric: tabular-nums; }
-.daystrip button[aria-pressed='true'] { border-color: var(--accent-strong); box-shadow: inset 0 0 0 1px var(--accent-strong); background: var(--accent-soft); }
-.daystrip button.is-today .dn { color: var(--accent-strong); }
-.dots { display: flex; gap: 3px; height: 6px; }
-.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
+.agenda-empty .muted { margin-left: auto; }
+.agenda-empty.is-today { background: var(--surface); border: 1px solid var(--line); }
+
+.dots { display: flex; gap: 3px; align-items: center; min-height: 8px; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-2); }
 .dot.late { background: var(--late); }
 .dot.today { background: var(--accent); }
 .dot.later { background: var(--later-dot); }
+.dot.done { background: var(--ink-2); }
 
-.hours {
-  display: grid;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  overflow: hidden;
-}
-
-.hours-row { display: grid; grid-template-columns: 56px repeat(var(--cols), minmax(0, 1fr)); min-height: 48px; }
-.hours-row + .hours-row { border-top: 1px solid var(--line); }
-.hours-row.head { min-height: 40px; background: var(--paper); font-size: 0.8rem; font-weight: 700; }
-.hours-row.head > div { display: flex; align-items: center; justify-content: center; text-transform: capitalize; }
-.hours-row .h { font-size: 0.78rem; color: var(--ink-2); padding: 6px 8px; font-variant-numeric: tabular-nums; border-right: 1px solid var(--line); }
-.hours-row .cell { padding: 4px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.hours-row .cell + .cell { border-left: 1px solid var(--line); }
-
-.chip {
-  display: block;
-  padding: 4px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--line-strong);
-  background: var(--paper);
-  color: var(--ink);
-  text-decoration: none;
-  font-size: 0.8rem;
-  line-height: 1.3;
-  min-width: 0;
-}
-.chip b { font-variant-numeric: tabular-nums; }
-.chip .ellipsis { display: block; }
-.chip.late { background: var(--late-bg); border-color: transparent; color: var(--late-ink); }
-.chip.today { background: var(--today-bg); border-color: transparent; color: var(--today); }
-.chip.later { background: var(--later-bg); border-color: transparent; color: var(--later); }
-.chip.done { opacity: 0.6; text-decoration: line-through; }
+/* Month grid: days with deadlines are white cards with urgency dots; empty days fade into the page. */
 
 .month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .month .wd { font-size: 0.75rem; font-weight: 700; color: var(--ink-2); text-align: center; padding: 4px 0; text-transform: capitalize; }
 .month button {
-  min-height: 64px;
-  padding: 6px 4px;
-  border: 1px solid var(--line);
+  min-height: 52px;
+  padding: 6px 2px;
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
+  background: transparent;
+  color: var(--ink-2);
   font: inherit;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   cursor: pointer;
+  min-width: 0;
 }
-.month button.out { visibility: hidden; }
-.month button.is-today .dn { color: var(--accent-strong); }
-.month .dn { font-weight: 700; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
-.month .more { font-size: 0.7rem; color: var(--ink-2); }
+.month button.has { background: var(--surface); border-color: var(--line); color: var(--ink); }
+.month button.has .dn { font-weight: 700; }
+.month button.is-today .dn { color: var(--accent-strong); font-weight: 750; }
+.month button[aria-pressed='true'] { border-color: var(--accent-strong); box-shadow: inset 0 0 0 1px var(--accent-strong); background: var(--accent-soft); }
+.month .dn { font-weight: 500; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
+.month .more { font-size: 0.68rem; color: var(--ink-2); font-weight: 600; line-height: 1; }
 
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.8rem; color: var(--ink-2); align-items: center; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -655,3 +679,12 @@ textarea { min-height: 96px; resize: vertical; }
 .thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
 
 .tabs { display: flex; gap: 6px; }
+
+/* One primary action on top, its two siblings side by side under it. */
+.action-stack { display: flex; flex-direction: column; gap: 8px; }
+.btn-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+.inbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+/* Standalone text links (WhatsApp number, customer name on a chat) get a full 44px tap height. */
+.tap-link { display: inline-flex; align-items: center; min-height: var(--tap); }
