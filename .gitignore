@@ -1,0 +1,13 @@
+# Real env files stay local. Only the .env.example templates are committed.
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+/api/bin/
+.vercel/
+.DS_Store
+
+# Generated logins, local only.
+.local/
