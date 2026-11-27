@@ -4,7 +4,7 @@ export type Service = 'single' | 'pkg10' | 'pkg20';
 export type Addon = 'instant' | 'same_day' | 'next_day' | 'regular';
 export type JobStatus = 'waiting_raw' | 'editing' | 'revision' | 'preview_sent' | 'delivered';
 export type PaymentStatus = 'unpaid' | 'partial' | 'paid';
-export type DraftKind = 'order' | 'raw' | 'payment' | 'revision' | 'other';
+export type DraftKind = 'order' | 'raw' | 'payment' | 'revision' | 'cancel' | 'other';
 export type DraftStatus = 'pending' | 'confirmed' | 'dismissed';
 
 export type User = { id: string; name: string; email: string };
@@ -71,8 +71,16 @@ export type Draft = {
     payment_amount: number | null; payment_bank: string | null; payment_date: string | null;
     revision_note: string | null;
     refers_to_job_id: string | null;
+    refers_to_draft_id: string | null;
   };
   duplicate_hint: string | null;
+  // Set on a pending draft that a later chat seems to cancel.
+  cancelled_by: { draft_id: string; summary: string; created_at: string } | null;
+  // Set on a cancel draft: what it cancels, if Onyah could tell.
+  cancel_target: {
+    draft: { id: string; kind: DraftKind; status: DraftStatus; summary: string } | null;
+    job: Job | null;
+  } | null;
   messages: Message[];
   model: string; created_at: string;
 };
@@ -101,7 +109,7 @@ export type ConfirmJob = {
 };
 
 export type ConfirmBody = {
-  customer: { id: string } | { name: string; wa_number?: string };
+  customer: { id: string } | { name: string; wa_number?: string } | Record<string, never>;
   package?: { service: Service; price?: number; notes?: string };
   jobs?: ConfirmJob[];
   payment?: {
@@ -109,6 +117,7 @@ export type ConfirmBody = {
     method?: string; notes?: string; media_id?: string;
   };
   job_note?: { job_id: string; note: string; status?: JobStatus };
+  cancel?: { draft_id?: string; job_id?: string };
 };
 
 export type ConfirmResult = {

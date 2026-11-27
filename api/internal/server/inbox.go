@@ -185,7 +185,7 @@ func (s *Server) processNumber(ctx context.Context, number string) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	cctx, err := s.customerContext(ctx, tx, customerID)
+	cctx, err := s.customerContext(ctx, tx, customerID, number)
 	if err != nil {
 		return err
 	}
@@ -209,6 +209,9 @@ func (s *Server) processNumber(ctx context.Context, number string) error {
 		name := res.CustomerName
 		if name == nil && contact != "" {
 			name = &contact
+		}
+		if err := s.sanitizeRefs(ctx, tx, &res.Extracted, res.Kind, customerID, number, ""); err != nil {
+			return err
 		}
 		hint, err := duplicateHint(ctx, tx, res.Kind, customerID, number, hashes, "")
 		if err != nil {

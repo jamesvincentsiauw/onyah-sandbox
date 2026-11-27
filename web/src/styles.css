@@ -39,6 +39,8 @@
   --late: #c42b52;            /* solid tag background and late text */
   --late-ink: #ffffff;
   --late-bg: #c42b52;
+  --danger-bg: #fde4e8;
+  --danger-ink: #9b1c3c;
   --today: #b0245a;
   --today-bg: #fce1ec;
   --later: #24427a;
@@ -83,6 +85,8 @@
     --late: #ff7a66;
     --late-ink: #1d1219;
     --late-bg: #ff7a66;
+    --danger-bg: #3a1a22;
+    --danger-ink: #ffb3a6;
     --today: #f7a8cb;
     --today-bg: #4a1f35;
     --later: #bfd3f7;
@@ -1154,3 +1158,7 @@ button.tg-dayhead:hover .dn { background: var(--accent-soft); }
   border-radius: 14px;
   background: var(--surface);
 }
+
+/* A chat that looks like a cancellation: its own card so it cannot be mistaken for a new order. */
+.notice.danger { background: var(--danger-bg); color: var(--danger-ink); }
+.cancel-card { border-color: color-mix(in srgb, var(--late) 45%, var(--line)); }

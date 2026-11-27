@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../lib/api';
 import { notifyDraftsChanged } from '../lib/drafts';
 import { dateTimeShort, draftKindLabel } from '../lib/format';
-import type { Conversation, Draft } from '../lib/types';
+import type { ConfirmBody, Conversation, Draft } from '../lib/types';
+import { jobTitle } from '../lib/format';
 import { useLoad } from '../lib/useLoad';
 import { Chat } from '../components/Chat';
 import { ConfirmSheet } from '../components/ConfirmSheet';
@@ -44,6 +45,81 @@ function WaitingList({ items, now }: { items: Waiting[]; now: number }) {
   );
 }
 
+// A cancel only takes effect when Sonia taps it: the unsaved order is dismissed or the saved video deleted.
+function CancelCard({ draft, onDone }: { draft: Draft; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [key] = useState(() => crypto.randomUUID());
+  const who = draft.customer.name ?? draft.customer.wa_number ?? 'Pengirim belum dikenal';
+  const target = draft.cancel_target;
+  const pendingDraft = target?.draft && target.draft.status === 'pending' ? target.draft : null;
+  const savedDraft = target?.draft && target.draft.status === 'confirmed' ? target.draft : null;
+  const job = target?.job && target.job.status !== 'delivered' ? target.job : null;
+
+  async function run(body: ConfirmBody | null) {
+    setBusy(true);
+    setError(null);
+    try {
+      if (body) {
+        await api(`/drafts/${draft.id}/confirm`, { method: 'POST', body, idempotencyKey: key });
+      } else {
+        await api<Draft>(`/drafts/${draft.id}/dismiss`, { method: 'POST' });
+      }
+      onDone();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  }
+
+  let what: string;
+  let action: { label: string; body: ConfirmBody } | null = null;
+  if (pendingDraft) {
+    what = `Order yang belum disimpan: ${pendingDraft.summary}`;
+    action = { label: 'Batalin order itu', body: { customer: {}, cancel: { draft_id: pendingDraft.id } } };
+  } else if (job) {
+    what = `Video yang udah disimpan: ${jobTitle(job)}. Kalau dibatalin, videonya dihapus dan kuotanya balik.`;
+    action = { label: 'Hapus video itu', body: { customer: { id: job.customer_id }, cancel: { job_id: job.id } } };
+  } else if (savedDraft) {
+    what = `Ordernya udah disimpan sebelumnya: ${savedDraft.summary}. Hapus videonya dari halaman pelanggan kalau memang batal.`;
+  } else {
+    what = 'Onyah gak yakin order mana yang dibatalin. Cek chat-nya dulu.';
+  }
+
+  return (
+    <article className="card cancel-card">
+      <div className="card-head">
+        <h3>
+          Kayaknya customer batal <span className="muted small">· {who}</span>
+        </h3>
+        <span className="small muted num">{dateTimeShort(draft.created_at)}</span>
+      </div>
+      <p>{draft.summary}</p>
+      <p className="notice danger">{what}</p>
+      {draft.messages.length > 0 && <Chat messages={draft.messages} initial={3} />}
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="btn-row">
+        {action ? (
+          <button type="button" className="btn danger" onClick={() => run(action!.body)} disabled={busy}>
+            {busy ? 'Menyimpan...' : action.label}
+          </button>
+        ) : (
+          <button type="button" className="btn" onClick={() => run({ customer: {}, cancel: {} })} disabled={busy}>
+            {busy ? 'Menyimpan...' : 'Udah dicek'}
+          </button>
+        )}
+        <button type="button" className="btn ghost" onClick={() => run(null)} disabled={busy}>
+          Bukan batal
+        </button>
+      </div>
+    </article>
+  );
+}
+
 function DraftCard({
   draft, primary, onOpen, onDismissed,
 }: { draft: Draft; primary: boolean; onOpen: () => void; onDismissed: () => void }) {
@@ -73,6 +149,9 @@ function DraftCard({
           {draft.source === 'whatsapp' ? 'WhatsApp' : 'Ditempel'}, {dateTimeShort(draft.created_at)}
         </span>
       </div>
+      {draft.cancelled_by && (
+        <p className="notice danger">Customer kayaknya batalin order ini di chat berikutnya. Cek kartu batal di atas.</p>
+      )}
       <p>{draft.summary}</p>
       {draft.duplicate_hint && <p className="notice">{draft.duplicate_hint}</p>}
       {draft.messages.length > 0 && <Chat messages={draft.messages} initial={3} />}
@@ -226,7 +305,9 @@ export function Inbox() {
               draft. Chat dari tempat lain bisa ditempel lewat Tempel chat.
             </Empty>
           )}
-          {drafts.data?.map((d, i) => (
+          {drafts.data?.map((d, i) => d.kind === 'cancel' ? (
+            <CancelCard key={d.id} draft={d} onDone={draftsChanged} />
+          ) : (
             <DraftCard
               key={d.id}
               draft={d}

@@ -42,6 +42,7 @@ type Extracted struct {
 	PaymentDate           *string `json:"payment_date"`
 	RevisionNote          *string `json:"revision_note"`
 	RefersToJobID         *string `json:"refers_to_job_id"`
+	RefersToDraftID       *string `json:"refers_to_draft_id"`
 }
 
 type Result struct {
@@ -72,14 +73,16 @@ kind:
 - "raw": the customer sends raw footage (video files or Drive/cloud links) for a video.
 - "payment": a transfer proof or a statement that they paid.
 - "revision": changes requested on a video already edited.
+- "cancel": the customer takes back something asked earlier: cancels an order, a video, or says to ignore a previous request ("eh cancel yang terakhir", "gak jadi deh").
 - "other": questions, price checks, small talk, anything that needs no record.
 
 Rules:
 - Messages marked [Sonia] are Sonia's own replies; use them as evidence (a price she confirms, an order she accepts), not as the customer's request.
-- If several things happen, pick the one that needs a record most, in this order: payment, order, raw, revision, other, and still fill every field you can see.
+- If several things happen, pick the one that needs a record most, in this order: cancel, payment, order, raw, revision, other, and still fill every field you can see.
 - Only fill a field when the chat states it. Never guess prices, amounts or dates. Use null otherwise.
 - payment_amount is an integer in rupiah ("500rb" is 500000, "1,5jt" is 1500000). payment_date is YYYY-MM-DD.
 - refers_to_job_id: when the chat is about a video listed in the customer context (for example "yang kemarin udah?"), copy that job id; never invent one.
+- refers_to_draft_id: when the chat cancels or changes a request that is still an unsaved draft listed in the context, copy that draft id; never invent one. For a cancel, fill refers_to_draft_id or refers_to_job_id when the context lets you tell which one; prefer the most recent matching one when the customer says "yang terakhir".
 - summary: one short Indonesian sentence for Sonia saying what to record.`
 
 var schema = map[string]any{
@@ -87,14 +90,14 @@ var schema = map[string]any{
 	"additionalProperties": false,
 	"required":             []string{"kind", "summary", "customer_name", "extracted"},
 	"properties": map[string]any{
-		"kind":          map[string]any{"type": "string", "enum": []string{"order", "raw", "payment", "revision", "other"}},
+		"kind":          map[string]any{"type": "string", "enum": []string{"order", "raw", "payment", "revision", "cancel", "other"}},
 		"summary":       map[string]any{"type": "string"},
 		"customer_name": map[string]any{"type": []string{"string", "null"}},
 		"extracted": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"required": []string{"service", "addon", "video_count", "requested_deadline_text", "payment_amount",
-				"payment_bank", "payment_date", "revision_note", "refers_to_job_id"},
+				"payment_bank", "payment_date", "revision_note", "refers_to_job_id", "refers_to_draft_id"},
 			"properties": map[string]any{
 				"service":                 nullableEnum("single", "pkg10", "pkg20"),
 				"addon":                   nullableEnum("instant", "same_day", "next_day", "regular"),
@@ -105,6 +108,7 @@ var schema = map[string]any{
 				"payment_date":            map[string]any{"type": []string{"string", "null"}},
 				"revision_note":           map[string]any{"type": []string{"string", "null"}},
 				"refers_to_job_id":        map[string]any{"type": []string{"string", "null"}},
+				"refers_to_draft_id":      map[string]any{"type": []string{"string", "null"}},
 			},
 		},
 	},
@@ -200,7 +204,7 @@ func (c *Classifier) Classify(ctx context.Context, req Request) (Result, Usage, 
 		return r
 	}, out.Summary)
 	out.Summary = strings.Join(strings.Fields(out.Summary), " ")
-	out.Summary = strings.Trim(out.Summary, `"'`)
+	out.Summary = strings.Trim(out.Summary, `"'}`)
 	return out, usage, nil
 }
 

@@ -51,6 +51,26 @@ type Draft struct {
 	Model         string             `json:"model"`
 	CreatedAt     time.Time          `json:"created_at"`
 	Result        *json.RawMessage   `json:"result,omitempty"`
+	// CancelledBy is set on a pending draft that a later pending cancel draft points at.
+	CancelledBy *CancelRef `json:"cancelled_by"`
+	// CancelTarget is set on a cancel draft: the unsaved draft or the saved video it cancels.
+	CancelTarget *CancelTarget `json:"cancel_target"`
+}
+
+type CancelRef struct {
+	DraftID   string    `json:"draft_id"`
+	Summary   string    `json:"summary"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type CancelTarget struct {
+	Draft *struct {
+		ID      string `json:"id"`
+		Kind    string `json:"kind"`
+		Status  string `json:"status"`
+		Summary string `json:"summary"`
+	} `json:"draft"`
+	Job *Job `json:"job"`
 }
 
 func (s *Server) drafts(ctx context.Context, q querier, where string, args ...any) ([]Draft, error) {
@@ -108,7 +128,98 @@ func (s *Server) drafts(ctx context.Context, q querier, where string, args ...an
 				Media: &MessageMedia{ID: &id, Mime: "image", Kind: "image"}})
 		}
 	}
+	if err := s.linkCancels(ctx, q, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// linkCancels fills both sides of a cancel: the target a cancel draft points at, and a warning on
+// a pending draft that a pending cancel draft points at.
+func (s *Server) linkCancels(ctx context.Context, q querier, ds []Draft) error {
+	for i := range ds {
+		d := &ds[i]
+		if d.Kind == "cancel" {
+			t := &CancelTarget{}
+			if id := d.Extracted.RefersToDraftID; id != nil && *id != "" {
+				var x struct {
+					ID      string `json:"id"`
+					Kind    string `json:"kind"`
+					Status  string `json:"status"`
+					Summary string `json:"summary"`
+				}
+				err := q.QueryRow(ctx, `SELECT id, kind, status, summary FROM drafts WHERE id::text = $1`, *id).Scan(&x.ID, &x.Kind, &x.Status, &x.Summary)
+				if err == nil {
+					t.Draft = &x
+				} else if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
+			if id := d.Extracted.RefersToJobID; id != nil && *id != "" {
+				js, err := s.jobs(ctx, q, `WHERE j.id::text = $1`, *id)
+				if err != nil {
+					return err
+				}
+				if len(js) == 1 {
+					t.Job = &js[0]
+				}
+			}
+			if t.Draft != nil || t.Job != nil {
+				d.CancelTarget = t
+			}
+			continue
+		}
+		if d.Status != "pending" {
+			continue
+		}
+		var c CancelRef
+		err := q.QueryRow(ctx, `SELECT id, summary, created_at FROM drafts WHERE kind = 'cancel' AND status = 'pending'
+			AND extracted->>'refers_to_draft_id' = $1 ORDER BY created_at DESC LIMIT 1`, d.ID).Scan(&c.DraftID, &c.Summary, &c.CreatedAt)
+		if err == nil {
+			d.CancelledBy = &c
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
+}
+
+// sanitizeRefs drops ids the model returned that do not belong to this customer or chat, and for a
+// cancel with no target falls back to the newest unsaved order or raw draft from the same chat.
+func (s *Server) sanitizeRefs(ctx context.Context, q querier, ex *classify.Extracted, kind, customerID, number, selfID string) error {
+	if id := ex.RefersToJobID; id != nil {
+		var ok bool
+		err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE id::text = $1 AND customer_id::text = $2)`, *id, customerID).Scan(&ok)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			ex.RefersToJobID = nil
+		}
+	}
+	if id := ex.RefersToDraftID; id != nil {
+		var ok bool
+		err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM drafts WHERE id::text = $1 AND id::text <> $4 AND status = 'pending'
+			AND (($2 <> '' AND customer_id::text = $2) OR ($3 <> '' AND wa_number = $3)))`, *id, customerID, number, selfID).Scan(&ok)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			ex.RefersToDraftID = nil
+		}
+	}
+	if kind == "cancel" && ex.RefersToDraftID == nil && ex.RefersToJobID == nil && (customerID != "" || number != "") {
+		var id string
+		err := q.QueryRow(ctx, `SELECT id FROM drafts WHERE status = 'pending' AND kind IN ('order', 'raw') AND id::text <> $3
+			AND (($1 <> '' AND customer_id::text = $1) OR ($2 <> '' AND wa_number = $2)) ORDER BY created_at DESC LIMIT 1`,
+			customerID, number, selfID).Scan(&id)
+		if err == nil {
+			ex.RefersToDraftID = &id
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) messages(ctx context.Context, q querier, where string, args ...any) ([]Message, error) {
@@ -168,15 +279,32 @@ func storeMedia(ctx context.Context, q querier, mime string, b []byte) (string, 
 }
 
 // customerContext lists what the model may refer to: open packages and undelivered jobs with their ids.
-func (s *Server) customerContext(ctx context.Context, q querier, customerID string) (string, error) {
+func (s *Server) customerContext(ctx context.Context, q querier, customerID, number string) (string, error) {
+	var b strings.Builder
+	if customerID != "" || number != "" {
+		rows, err := q.Query(ctx, `SELECT id, kind, summary, created_at FROM drafts WHERE status = 'pending' AND kind <> 'cancel'
+			AND (($1 <> '' AND customer_id::text = $1) OR ($2 <> '' AND wa_number = $2)) ORDER BY created_at DESC LIMIT 5`, customerID, number)
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var id, kind, summary string
+			var at time.Time
+			if err := rows.Scan(&id, &kind, &summary, &at); err != nil {
+				rows.Close()
+				return "", err
+			}
+			fmt.Fprintf(&b, "Unsaved draft id %s (%s, %s): %s\n", id, kind, at.In(domain.Jakarta).Format("2006-01-02 15:04"), summary)
+		}
+		rows.Close()
+	}
 	if customerID == "" {
-		return "", nil
+		return b.String(), nil
 	}
 	c, err := s.oneCustomer(ctx, q, customerID)
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
 	fmt.Fprintf(&b, "Known customer: %s.\n", c.Name)
 	pkgs, err := s.packages(ctx, q, `WHERE p.customer_id = $1 ORDER BY p.created_at DESC LIMIT 5`, customerID)
 	if err != nil {
@@ -278,7 +406,7 @@ func (s *Server) pasteDraft(w http.ResponseWriter, r *http.Request) {
 			msgs = append(msgs, classify.Msg{Direction: "in", Image: &classify.Image{Mime: img.Mime, Bytes: b}})
 		}
 		custID := deref(in.CustomerID)
-		cctx, err := s.customerContext(ctx, tx, custID)
+		cctx, err := s.customerContext(ctx, tx, custID, "")
 		if err != nil {
 			return 0, nil, err
 		}
@@ -286,6 +414,9 @@ func (s *Server) pasteDraft(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.Log.Error("classify paste", "err", err)
 			return 0, nil, apiErr(http.StatusBadGateway, "classify_failed", "Gagal membaca chat, coba lagi sebentar lagi")
+		}
+		if err := s.sanitizeRefs(ctx, tx, &res.Extracted, res.Kind, custID, "", ""); err != nil {
+			return 0, nil, err
 		}
 		hint, err := duplicateHint(ctx, tx, res.Kind, custID, "", hashes, "")
 		if err != nil {
@@ -337,6 +468,10 @@ type confirmBody struct {
 		Notes     *string `json:"notes"`
 		MediaID   *string `json:"media_id"`
 	} `json:"payment"`
+	Cancel *struct {
+		DraftID *string `json:"draft_id"`
+		JobID   *string `json:"job_id"`
+	} `json:"cancel"`
 	JobNote *struct {
 		JobID  string  `json:"job_id"`
 		Note   string  `json:"note"`
@@ -349,6 +484,9 @@ type confirmResult struct {
 	PackageID  *string  `json:"package_id,omitempty"`
 	JobIDs     []string `json:"job_ids"`
 	PaymentID  *string  `json:"payment_id,omitempty"`
+	// Set when Sonia accepted a cancel draft.
+	CancelledDraftID *string `json:"cancelled_draft_id,omitempty"`
+	DeletedJobID     *string `json:"deleted_job_id,omitempty"`
 }
 
 func (s *Server) confirmDraft(w http.ResponseWriter, r *http.Request) {
@@ -392,11 +530,13 @@ func (s *Server) confirmDraft(w http.ResponseWriter, r *http.Request) {
 				return 0, nil, err
 			}
 			res.CustomerID = id
+		case in.Cancel != nil:
+			// A cancel of an unsaved draft needs no customer record.
 		default:
 			return 0, nil, badRequest("Pilih atau isi pelanggan dulu")
 		}
 		// Link the WhatsApp number to an existing customer that has none yet.
-		if number != "" {
+		if number != "" && res.CustomerID != "" {
 			if _, err := tx.Exec(ctx, `UPDATE customers SET wa_number = $2 WHERE id = $1 AND wa_number IS NULL
 				AND NOT EXISTS (SELECT 1 FROM customers WHERE wa_number = $2)`, res.CustomerID, number); err != nil {
 				return 0, nil, err
@@ -468,9 +608,15 @@ func (s *Server) confirmDraft(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		if c := in.Cancel; c != nil {
+			if err := s.applyCancel(ctx, tx, draftID, c.DraftID, c.JobID, &res); err != nil {
+				return 0, nil, err
+			}
+		}
+
 		resJSON, _ := json.Marshal(res)
-		if _, err := tx.Exec(ctx, `UPDATE drafts SET status = 'confirmed', customer_id = $2, result = $3, decided_at = now() WHERE id = $1`,
-			draftID, res.CustomerID, resJSON); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE drafts SET status = 'confirmed', customer_id = COALESCE(NULLIF($2, '')::uuid, customer_id),
+			result = $3, decided_at = now() WHERE id = $1`, draftID, res.CustomerID, resJSON); err != nil {
 			return 0, nil, err
 		}
 		d, err := s.oneDraft(ctx, tx, draftID)
@@ -498,3 +644,46 @@ func (s *Server) dismissDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 var errNoBurst = errors.New("no burst ready")
+
+// applyCancel carries out a cancel Sonia accepted: the unsaved draft is dismissed, or the saved video
+// is deleted with the same rules as DELETE /api/jobs/{id}.
+func (s *Server) applyCancel(ctx context.Context, tx pgx.Tx, selfID string, draftID, jobID *string, res *confirmResult) error {
+	if id := deref(draftID); id != "" {
+		if id == selfID {
+			return badRequest("Draft batal tidak bisa membatalkan dirinya sendiri")
+		}
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM drafts WHERE id = $1 FOR UPDATE`, id).Scan(&status); err != nil {
+			return err
+		}
+		switch status {
+		case "pending":
+			if _, err := tx.Exec(ctx, `UPDATE drafts SET status = 'dismissed', decided_at = now() WHERE id = $1`, id); err != nil {
+				return err
+			}
+			res.CancelledDraftID = &id
+		case "confirmed":
+			return apiErr(http.StatusConflict, "draft_already_saved", "Order itu udah disimpan. Pilih videonya untuk dihapus")
+		}
+	}
+	if id := deref(jobID); id != "" {
+		var status, pkg string
+		err := tx.QueryRow(ctx, `SELECT status, package_id FROM jobs WHERE id = $1 FOR UPDATE`, id).Scan(&status, &pkg)
+		if err != nil {
+			return err
+		}
+		if status == "delivered" {
+			return apiErr(http.StatusConflict, "job_delivered", "Video yang sudah dikirim tidak bisa dihapus")
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM packages p WHERE p.id = $1 AND p.service = 'single'
+			AND NOT EXISTS (SELECT 1 FROM jobs WHERE package_id = p.id)
+			AND NOT EXISTS (SELECT 1 FROM payments WHERE package_id = p.id)`, pkg); err != nil {
+			return err
+		}
+		res.DeletedJobID = &id
+	}
+	return nil
+}

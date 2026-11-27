@@ -123,6 +123,7 @@ export const draftKindLabel: Record<DraftKind, string> = {
   raw: 'Raw masuk',
   payment: 'Bukti bayar',
   revision: 'Revisi',
+  cancel: 'Kayaknya customer batal',
   other: 'Lainnya',
 };
 
