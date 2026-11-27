@@ -77,7 +77,8 @@ export function ConfirmSheet({ draft, onClose, onDone }: { draft: Draft; onClose
         : 0
       : 0;
   const makeJob = (): JobDraft => ({
-    packageChoice: withPackage ? 'new' : '',
+    // Without a new package, a video draws from the customer's open package before falling back to a single.
+    packageChoice: withPackage ? 'new' : (usable[0]?.id ?? ''),
     title: '',
     addon: ex.addon ?? 'regular',
     addonPrice: '',
