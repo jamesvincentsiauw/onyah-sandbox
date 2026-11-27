@@ -26,7 +26,7 @@ https://claude.ai/artifact/R149sXMDQ5jz9WQYttbkYE
 | addon | `instant`, `same_day`, `next_day`, `regular` |
 | job status | `waiting_raw`, `editing`, `revision`, `preview_sent` (preview sent, waiting for payment), `delivered` |
 | package payment status | `unpaid`, `partial`, `paid` |
-| draft kind | `order`, `raw`, `payment`, `revision`, `other` |
+| draft kind | `order`, `raw`, `payment`, `revision`, `cancel`, `other` |
 | draft status | `pending`, `confirmed`, `dismissed` |
 
 ## Shapes
@@ -96,8 +96,11 @@ type Draft = {
     payment_amount: number | null; payment_bank: string | null; payment_date: string | null;
     revision_note: string | null;
     refers_to_job_id: string | null;   // an existing job this chat is about
+    refers_to_draft_id: string | null; // an unsaved draft this chat is about (a cancel points here)
   };
   duplicate_hint: string | null;       // e.g. "Order serupa dari pelanggan ini 20 menit lalu"
+  cancelled_by: { draft_id: string; summary: string; created_at: string } | null; // a pending cancel points at this draft
+  cancel_target: { draft: { id: string; kind: DraftKind; status: DraftStatus; summary: string } | null; job: Job | null } | null; // on cancel drafts
   messages: Message[];
   model: string; created_at: string;
 };
@@ -210,8 +213,11 @@ type ConfirmBody = {
   payment?: { package_id?: string | "new"; job_index?: number; amount: number; paid_on: string;
               method?: string; notes?: string; media_id?: string };
   job_note?: { job_id: string; note: string; status?: JobStatus };
+  cancel?: { draft_id?: string; job_id?: string }; // dismiss that unsaved draft, or delete that undelivered job
 };
 ```
+
+A cancel confirm may send `customer: {}`. Cancelling a draft that was already saved returns `409 draft_already_saved`.
 
 `"new"` points at the package created in the same confirm. Everything in one confirm runs in one
 transaction; the draft moves from `pending` to `confirmed` in the same transaction, so a second tap
