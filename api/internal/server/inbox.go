@@ -64,13 +64,22 @@ func (s *Server) webhookReceive(w http.ResponseWriter, r *http.Request) {
 // processQuiet classifies chats that went quiet. Each number is handled in its own transaction with
 // SKIP LOCKED, so two runs at once never classify the same messages twice.
 func (s *Server) processQuiet(ctx context.Context, limit int) (int, error) {
+	return s.processPending(ctx, limit, false, "")
+}
+
+// processPending reads unread chats into drafts. force skips the quiet window (Sonia tapped
+// "Baca sekarang"); number limits it to one chat.
+func (s *Server) processPending(ctx context.Context, limit int, force bool, number string) (int, error) {
 	st, err := s.settings(ctx, s.DB)
 	if err != nil {
 		return 0, err
 	}
-	quietFor := time.Duration(st.QuietMinutes) * time.Minute
-	rows, err := s.DB.Query(ctx, `SELECT wa_number FROM wa_messages WHERE burst_id IS NULL
-		GROUP BY wa_number HAVING max(sent_at) < $1 ORDER BY min(sent_at) LIMIT $2`, s.Now().Add(-quietFor), limit)
+	cutoff := s.Now().Add(-time.Duration(st.QuietMinutes) * time.Minute)
+	if force {
+		cutoff = s.Now().Add(time.Minute)
+	}
+	rows, err := s.DB.Query(ctx, `SELECT wa_number FROM wa_messages WHERE burst_id IS NULL AND ($3 = '' OR wa_number = $3)
+		GROUP BY wa_number HAVING max(sent_at) < $1 ORDER BY min(sent_at) LIMIT $2`, cutoff, limit, number)
 	if err != nil {
 		return 0, err
 	}
@@ -244,7 +253,8 @@ func (s *Server) ensureImage(ctx context.Context, tx pgx.Tx, m burstMsg) (string
 }
 
 func (s *Server) processInbox(w http.ResponseWriter, r *http.Request) {
-	n, err := s.processQuiet(r.Context(), 10)
+	q := r.URL.Query()
+	n, err := s.processPending(r.Context(), 10, q.Get("now") == "1", q.Get("number"))
 	if err != nil {
 		s.fail(w, r, err)
 		return

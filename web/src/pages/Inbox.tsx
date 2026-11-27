@@ -17,22 +17,25 @@ type Waiting = {
   messages: number; last_at: string; ready_at: string;
 };
 
-const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
+function countdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
 
 // Chats still inside the quiet window, so "Perlu dicek" never looks empty while a chat is on its way.
 function WaitingList({ items, now }: { items: Waiting[]; now: number }) {
   return (
-    <ul className="waiting" aria-live="polite">
+    <ul className="waiting">
       {items.map((w) => {
         const due = Date.parse(w.ready_at) <= now;
         const who = w.name || w.wa_number;
         return (
-          <li key={w.wa_number} className="waiting-row">
+          <li key={w.wa_number} className="waiting-row" aria-label={`${w.messages} chat baru dari ${who}, jadi draft setelah chat sepi`}>
             <span>
               <b>{w.messages} chat baru</b> dari {who}
             </span>
             <span className="small muted num">
-              {due ? 'Lagi dibaca...' : `Dibaca jam ${clock.format(new Date(w.ready_at)).replace('.', ':')}`}
+              {due ? 'Lagi dibaca jadi draft...' : `Jadi draft dalam ${countdown(Date.parse(w.ready_at) - now)}`}
             </span>
           </li>
         );
@@ -113,14 +116,15 @@ export function Inbox() {
     setChecking(true);
     if (manual) setCheckNote(null);
     try {
-      const r = await api<{ processed: number }>('/inbox/process', { method: 'POST' });
+      // The manual check skips the quiet window: Sonia tapping it means she wants the drafts now.
+      const r = await api<{ processed: number }>(manual ? '/inbox/process?now=1' : '/inbox/process', { method: 'POST' });
       if (r.processed > 0) {
         setCheckNote(`${r.processed} percakapan baru dibaca.`);
         drafts.reload();
         if (tab === 'chats') chats.reload();
         notifyDraftsChanged();
       } else if (manual) {
-        setCheckNote('Gak ada chat baru yang perlu dibaca.');
+        setCheckNote('Gak ada chat baru.');
       }
     } catch (e) {
       setCheckNote(`Chat baru gagal dibaca. ${errorMessage(e)}`);
@@ -140,6 +144,13 @@ export function Inbox() {
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const hasWaiting = (waiting.data?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!hasWaiting) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasWaiting]);
 
   // When the earliest waiting chat finishes its quiet window, read it right away.
   const nextReady = waiting.data?.reduce<number | null>((min, w) => {
@@ -200,7 +211,15 @@ export function Inbox() {
         <>
           {drafts.error && <ErrorBox message={drafts.error} onRetry={drafts.reload} />}
           {drafts.loading && !drafts.data && <Loading label="Ngambil draft..." />}
-          {waiting.data && waiting.data.length > 0 && <WaitingList items={waiting.data} now={now} />}
+          {waiting.data && waiting.data.length > 0 && (
+            <>
+              <WaitingList items={waiting.data} now={now} />
+              <p className="small muted">
+                Chat dibaca setelah sepi beberapa menit, biar pesan beruntun jadi satu draft. Tap Cek chat baru
+                kalau mau langsung dibaca sekarang.
+              </p>
+            </>
+          )}
           {drafts.data && drafts.data.length === 0 && !(waiting.data && waiting.data.length > 0) && (
             <Empty>
               Semua draft udah dicek. Chat WhatsApp baru dibaca otomatis tiap Inbox dibuka, lalu muncul di sini jadi
