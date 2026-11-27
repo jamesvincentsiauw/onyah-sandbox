@@ -89,6 +89,23 @@ function SettingsForm({ initial }: { initial: Settings }) {
       </div>
       <p className="small muted">Reguler dihitung 3 hari kerja. Next day dan Same day juga lewati Sabtu dan Minggu.</p>
 
+      <h2 style={{ marginTop: 8 }}>Chat WhatsApp</h2>
+      <label className="field">
+        <span>Tunggu chat sepi sebelum dibaca (menit)</span>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={60}
+          value={s.quiet_minutes}
+          onChange={(e) => setS({ ...s, quiet_minutes: Number(e.target.value) })}
+        />
+      </label>
+      <p className="small muted">
+        Pesan yang dikirim beruntun dibaca jadi satu draft. Makin pendek, draft makin cepat muncul, tapi chat yang
+        diketik pelan bisa kepecah jadi dua draft.
+      </p>
+
       {msg && (
         <p className={msg.ok ? 'ok-note' : 'form-error'} role={msg.ok ? 'status' : 'alert'}>
           {msg.text}

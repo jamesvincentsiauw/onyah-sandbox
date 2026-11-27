@@ -19,6 +19,7 @@ export type Settings = {
   instant_hours: number;
   same_day_cutoff: string;
   expiry_warning_days: number;
+  quiet_minutes: number;
   end_of_day_note: string;
 };
 
