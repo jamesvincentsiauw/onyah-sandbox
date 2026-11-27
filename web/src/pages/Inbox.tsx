@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../lib/api';
 import { notifyDraftsChanged } from '../lib/drafts';
@@ -11,6 +11,35 @@ import { PasteSheet } from '../components/PasteSheet';
 import { Empty, ErrorBox, Loading } from '../components/States';
 
 type Tab = 'drafts' | 'chats';
+
+type Waiting = {
+  wa_number: string; customer_id: string | null; name: string;
+  messages: number; last_at: string; ready_at: string;
+};
+
+const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
+
+// Chats still inside the quiet window, so "Perlu dicek" never looks empty while a chat is on its way.
+function WaitingList({ items, now }: { items: Waiting[]; now: number }) {
+  return (
+    <ul className="waiting" aria-live="polite">
+      {items.map((w) => {
+        const due = Date.parse(w.ready_at) <= now;
+        const who = w.name || w.wa_number;
+        return (
+          <li key={w.wa_number} className="waiting-row">
+            <span>
+              <b>{w.messages} chat baru</b> dari {who}
+            </span>
+            <span className="small muted num">
+              {due ? 'Lagi dibaca...' : `Dibaca jam ${clock.format(new Date(w.ready_at)).replace('.', ':')}`}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 function DraftCard({
   draft, primary, onOpen, onDismissed,
@@ -72,10 +101,15 @@ export function Inbox() {
   const [confirming, setConfirming] = useState<Draft | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkNote, setCheckNote] = useState<string | null>(null);
+  const waiting = useLoad(() => api<Waiting[]>('/inbox/waiting'), []);
+  const [now, setNow] = useState(() => Date.now());
+  const checkingRef = useRef(false);
 
   // Read WhatsApp chats that went quiet. Runs once when Inbox opens and again on "Cek chat baru";
   // the automatic run only speaks up when it found something or failed.
   async function checkNew(manual: boolean) {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
     setChecking(true);
     if (manual) setCheckNote(null);
     try {
@@ -91,9 +125,36 @@ export function Inbox() {
     } catch (e) {
       setCheckNote(`Chat baru gagal dibaca. ${errorMessage(e)}`);
     } finally {
+      checkingRef.current = false;
       setChecking(false);
+      waiting.reload();
     }
   }
+
+  // Poll the waiting list so a chat that arrives while Inbox is open shows up without a refresh.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNow(Date.now());
+      waiting.reload();
+    }, 20000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When the earliest waiting chat finishes its quiet window, read it right away.
+  const nextReady = waiting.data?.reduce<number | null>((min, w) => {
+    const t = Date.parse(w.ready_at);
+    return min === null || t < min ? t : min;
+  }, null) ?? null;
+  useEffect(() => {
+    if (nextReady === null) return;
+    const id = window.setTimeout(() => {
+      setNow(Date.now());
+      checkNew(false);
+    }, Math.max(0, nextReady - Date.now()) + 1500);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextReady]);
 
   useEffect(() => {
     checkNew(false);
@@ -139,7 +200,8 @@ export function Inbox() {
         <>
           {drafts.error && <ErrorBox message={drafts.error} onRetry={drafts.reload} />}
           {drafts.loading && !drafts.data && <Loading label="Ngambil draft..." />}
-          {drafts.data && drafts.data.length === 0 && (
+          {waiting.data && waiting.data.length > 0 && <WaitingList items={waiting.data} now={now} />}
+          {drafts.data && drafts.data.length === 0 && !(waiting.data && waiting.data.length > 0) && (
             <Empty>
               Semua draft udah dicek. Chat WhatsApp baru dibaca otomatis tiap Inbox dibuka, lalu muncul di sini jadi
               draft. Chat dari tempat lain bisa ditempel lewat Tempel chat.

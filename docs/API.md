@@ -198,6 +198,7 @@ type Recap = {
 | POST | `/api/drafts/{id}/dismiss` | | `Draft` |
 | POST | `/api/inbox/process` | | `{processed: number}`: classifies WhatsApp bursts that went quiet |
 | GET | `/api/inbox/messages?limit=50` | | `{customer: {id, name, wa_number}, messages: Message[]}[]` latest conversations first |
+| GET | `/api/inbox/waiting` | | `{wa_number, customer_id, name, messages, last_at, ready_at}[]`: chats not read into a draft yet; `ready_at` = last message + `quiet_minutes` |
 | GET | `/api/media/{id}` | | the image bytes with its content type |
 
 ```ts

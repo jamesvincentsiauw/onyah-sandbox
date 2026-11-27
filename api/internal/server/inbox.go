@@ -314,3 +314,46 @@ func (s *Server) media(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Write(b)
 }
+
+// inboxWaiting lists chats with messages not yet read into a draft, and when each one will be read.
+func (s *Server) inboxWaiting(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	st, err := s.settings(ctx, s.DB)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	quiet := time.Duration(st.QuietMinutes) * time.Minute
+	rows, err := s.DB.Query(ctx, `SELECT m.wa_number, c.id, COALESCE(c.name, NULLIF(max(m.contact_name), ''), ''),
+		count(*)::int, max(m.sent_at)
+		FROM wa_messages m LEFT JOIN customers c ON c.wa_number = m.wa_number
+		WHERE m.burst_id IS NULL GROUP BY m.wa_number, c.id, c.name ORDER BY max(m.sent_at)`)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	defer rows.Close()
+	type waiting struct {
+		WANumber   string    `json:"wa_number"`
+		CustomerID *string   `json:"customer_id"`
+		Name       string    `json:"name"`
+		Messages   int       `json:"messages"`
+		LastAt     time.Time `json:"last_at"`
+		ReadyAt    time.Time `json:"ready_at"`
+	}
+	out := []waiting{}
+	for rows.Next() {
+		var x waiting
+		if err := rows.Scan(&x.WANumber, &x.CustomerID, &x.Name, &x.Messages, &x.LastAt); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		x.ReadyAt = x.LastAt.Add(quiet)
+		out = append(out, x)
+	}
+	if err := rows.Err(); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}

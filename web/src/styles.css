@@ -1141,3 +1141,16 @@ button.tg-dayhead:hover .dn { background: var(--accent-soft); }
 
 /* Standalone text links (WhatsApp number, customer name on a chat) get a full 44px tap height. */
 .tap-link { display: inline-flex; align-items: center; min-height: var(--tap); }
+
+/* Chats waiting for their quiet window, shown above the drafts. */
+.waiting { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.waiting-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 12px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}

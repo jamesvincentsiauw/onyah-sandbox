@@ -75,6 +75,7 @@ func (s *Server) Routes() http.Handler {
 
 	mux.HandleFunc("POST /api/inbox/process", s.authed(s.processInbox))
 	mux.HandleFunc("GET /api/inbox/messages", s.authed(s.inboxMessages))
+	mux.HandleFunc("GET /api/inbox/waiting", s.authed(s.inboxWaiting))
 	mux.HandleFunc("GET /api/media/{id}", s.authed(s.media))
 
 	mux.HandleFunc("GET /api/push/public-key", s.authed(s.pushPublicKey))
