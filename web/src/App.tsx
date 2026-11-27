@@ -5,6 +5,7 @@ import { AuthContext } from './lib/auth';
 import { onDraftsChanged } from './lib/drafts';
 import type { Draft, User } from './lib/types';
 import { Loading } from './components/States';
+import { NavIcon, type NavIconName } from './components/NavIcon';
 import { Login } from './pages/Login';
 import { Today } from './pages/Today';
 import { Calendar } from './pages/Calendar';
@@ -39,12 +40,12 @@ function usePendingDrafts(enabled: boolean): number {
   return count;
 }
 
-const NAV = [
-  { to: '/', label: 'Hari ini', end: true },
-  { to: '/kalender', label: 'Kalender', end: false },
-  { to: '/inbox', label: 'Inbox', end: false },
-  { to: '/pelanggan', label: 'Pelanggan', end: false },
-  { to: '/atur', label: 'Atur', end: false },
+const NAV: { to: string; label: string; end: boolean; icon: NavIconName }[] = [
+  { to: '/', label: 'Hari ini', end: true, icon: 'today' },
+  { to: '/kalender', label: 'Kalender', end: false, icon: 'calendar' },
+  { to: '/inbox', label: 'Inbox', end: false, icon: 'inbox' },
+  { to: '/pelanggan', label: 'Pelanggan', end: false, icon: 'customers' },
+  { to: '/atur', label: 'Atur', end: false, icon: 'settings' },
 ];
 
 export function App() {
@@ -97,11 +98,16 @@ export function App() {
                   className={({ isActive }) => (isActive ? 'active' : undefined)}
                   aria-label={n.to === '/inbox' && pending > 0 ? `Inbox, ${pending} draft perlu dicek` : undefined}
                 >
-                  {n.label}
-                  {n.to === '/inbox' && pending > 0 && (
-                    <span className="nav-badge num" aria-hidden="true">
-                      {pending > 99 ? '99+' : pending}
-                    </span>
+                  {({ isActive }) => (
+                    <>
+                      <NavIcon name={n.icon} active={isActive} />
+                      <span className="nav-label">{n.label}</span>
+                      {n.to === '/inbox' && pending > 0 && (
+                        <span className="nav-badge num" aria-hidden="true">
+                          {pending > 99 ? '99+' : pending}
+                        </span>
+                      )}
+                    </>
                   )}
                 </NavLink>
               </li>
