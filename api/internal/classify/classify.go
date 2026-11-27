@@ -191,7 +191,16 @@ func (c *Classifier) Classify(ctx context.Context, req Request) (Result, Usage, 
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		return Result{}, usage, fmt.Errorf("parse model output (stop %s): %w", resp.StopReason, err)
 	}
-	out.Summary = strings.Trim(strings.TrimSpace(out.Summary), `"'`)
+	// The model sometimes emits zero-width joiners and stray quotes; they render as gaps in the UI.
+	out.Summary = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+			return -1
+		}
+		return r
+	}, out.Summary)
+	out.Summary = strings.Join(strings.Fields(out.Summary), " ")
+	out.Summary = strings.Trim(out.Summary, `"'`)
 	return out, usage, nil
 }
 
