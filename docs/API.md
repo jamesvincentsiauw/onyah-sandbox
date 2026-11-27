@@ -41,6 +41,7 @@ type Settings = {
   same_day_cutoff: string;      // "12:00"
   expiry_warning_days: number;  // default 3
   end_of_day_note: string;      // "19:00", a note only, never used in deadline math
+  quiet_minutes: number;        // default 3; a chat must be silent this long before it is classified
 };
 
 type Customer = {

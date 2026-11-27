@@ -32,10 +32,12 @@ type Settings struct {
 	SameDayCutoff     string `json:"same_day_cutoff"`
 	ExpiryWarningDays int    `json:"expiry_warning_days"`
 	EndOfDayNote      string `json:"end_of_day_note"`
+	// QuietMinutes is how long a chat must be silent before its messages are read as one burst.
+	QuietMinutes int `json:"quiet_minutes"`
 }
 
 func DefaultSettings() Settings {
-	return Settings{InstantHours: 4, SameDayCutoff: "12:00", ExpiryWarningDays: 3, EndOfDayNote: "19:00"}
+	return Settings{InstantHours: 4, SameDayCutoff: "12:00", ExpiryWarningDays: 3, EndOfDayNote: "19:00", QuietMinutes: 3}
 }
 
 func (s Settings) Validate() error {
@@ -44,6 +46,9 @@ func (s Settings) Validate() error {
 	}
 	if _, err := time.Parse("15:04", s.SameDayCutoff); err != nil {
 		return fmt.Errorf("same_day_cutoff harus format JJ:MM")
+	}
+	if s.QuietMinutes < 0 || s.QuietMinutes > 60 {
+		return fmt.Errorf("quiet_minutes harus 0 sampai 60")
 	}
 	if s.ExpiryWarningDays < 0 || s.ExpiryWarningDays > 60 {
 		return fmt.Errorf("expiry_warning_days harus 0 sampai 60")

@@ -87,7 +87,12 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var st domain.Settings
+	// Decode over the stored settings so a client that omits a newer field keeps its value.
+	st, err := s.settings(r.Context(), s.DB)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	if err := decode(r, &st); err != nil {
 		s.fail(w, r, err)
 		return

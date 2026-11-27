@@ -17,9 +17,6 @@ import (
 	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/whatsapp"
 )
 
-// quietFor is how long a chat must be silent before its messages count as one finished burst.
-const quietFor = 3 * time.Minute
-
 func (s *Server) webhookVerify(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Get("hub.mode") == "subscribe" && s.Cfg.VerifyToken != "" && q.Get("hub.verify_token") == s.Cfg.VerifyToken {
@@ -67,6 +64,11 @@ func (s *Server) webhookReceive(w http.ResponseWriter, r *http.Request) {
 // processQuiet classifies chats that went quiet. Each number is handled in its own transaction with
 // SKIP LOCKED, so two runs at once never classify the same messages twice.
 func (s *Server) processQuiet(ctx context.Context, limit int) (int, error) {
+	st, err := s.settings(ctx, s.DB)
+	if err != nil {
+		return 0, err
+	}
+	quietFor := time.Duration(st.QuietMinutes) * time.Minute
 	rows, err := s.DB.Query(ctx, `SELECT wa_number FROM wa_messages WHERE burst_id IS NULL
 		GROUP BY wa_number HAVING max(sent_at) < $1 ORDER BY min(sent_at) LIMIT $2`, s.Now().Add(-quietFor), limit)
 	if err != nil {
