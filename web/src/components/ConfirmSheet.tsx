@@ -19,6 +19,10 @@ type JobDraft = {
   addonPrice: string;
   rawIn: boolean;
   rawAt: string;
+  // A deadline the customer asked for in the chat; sent as a manual deadline so weekends are allowed.
+  useChatDeadline: boolean;
+  dDate: string;
+  dTime: string;
 };
 
 const ADDONS: Addon[] = ['regular', 'next_day', 'same_day', 'instant'];
@@ -58,6 +62,8 @@ export function ConfirmSheet({ draft, onClose, onDone }: { draft: Draft; onClose
     () => (customerId ? api<CustomerDetail>(`/customers/${customerId}`) : Promise.resolve(null)),
     [customerId],
   );
+  // Saving before the customer's packages arrive would put new videos on a single package instead of their open one.
+  const loadingPackages = !!customerId && !detail.data && !detail.error;
   const packages = detail.data?.packages ?? [];
   const usable = usablePackages(packages);
   const openJobs = (detail.data?.jobs ?? []).filter((j) => j.status !== 'delivered');
@@ -84,6 +90,9 @@ export function ConfirmSheet({ draft, onClose, onDone }: { draft: Draft; onClose
     addonPrice: '',
     rawIn: false,
     rawAt: lastMediaTime(draft),
+    useChatDeadline: !!ex.requested_deadline_date,
+    dDate: ex.requested_deadline_date ?? '',
+    dTime: ex.requested_deadline_time ?? '',
   });
   const [jobs, setJobs] = useState<JobDraft[]>(() => Array.from({ length: Math.min(initialJobCount, 20) }, makeJob));
 
@@ -175,6 +184,8 @@ export function ConfirmSheet({ draft, onClose, onDone }: { draft: Draft; onClose
         addon: j.addon,
         addon_price: toInt(j.addonPrice),
         raw_received_at: j.rawIn ? localInputToIso(j.rawAt) : undefined,
+        deadline_date: j.useChatDeadline && j.dDate ? j.dDate : undefined,
+        deadline_time: j.useChatDeadline && j.dDate && j.dTime ? j.dTime : undefined,
       }));
     }
     if (withPayment) {
@@ -375,6 +386,34 @@ export function ConfirmSheet({ draft, onClose, onDone }: { draft: Draft; onClose
                   <input type="datetime-local" value={j.rawAt} onChange={(e) => updateJob(i, { rawAt: e.target.value })} required />
                 </label>
               )}
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={j.useChatDeadline}
+                  onChange={(e) => updateJob(i, { useChatDeadline: e.target.checked })}
+                />
+                {ex.requested_deadline_date ? 'Pakai deadline yang diminta di chat' : 'Atur deadline sendiri'}
+              </label>
+              {j.useChatDeadline && (
+                <>
+                  <div className="field-row">
+                    <label className="field">
+                      <span>Tanggal deadline</span>
+                      <input type="date" value={j.dDate} onChange={(e) => updateJob(i, { dDate: e.target.value })} required />
+                    </label>
+                    <label className="field">
+                      <span>
+                        Jam <span className="hint">(opsional)</span>
+                      </span>
+                      <input type="time" value={j.dTime} onChange={(e) => updateJob(i, { dTime: e.target.value })} />
+                    </label>
+                  </div>
+                  <p className="small muted">
+                    Deadline ini dipakai apa adanya, termasuk Sabtu dan Minggu. Tanpa centang ini, deadline dihitung dari
+                    add-on setelah raw masuk.
+                  </p>
+                </>
+              )}
             </div>
           ))}
         </div>
@@ -454,8 +493,8 @@ export function ConfirmSheet({ draft, onClose, onDone }: { draft: Draft; onClose
             {error}
           </p>
         )}
-        <button type="submit" className="btn primary block" disabled={pending}>
-          {pending ? 'Menyimpan...' : 'Simpan semua'}
+        <button type="submit" className="btn primary block" disabled={pending || loadingPackages}>
+          {pending ? 'Menyimpan...' : loadingPackages ? 'Ngambil paket pelanggan...' : 'Simpan semua'}
         </button>
       </form>
     </Sheet>

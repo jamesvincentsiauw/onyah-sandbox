@@ -68,6 +68,8 @@ export type Draft = {
     addon: Addon | null;
     video_count: number | null;
     requested_deadline_text: string | null;
+    requested_deadline_date: string | null; // YYYY-MM-DD resolved from the chat
+    requested_deadline_time: string | null; // HH:MM
     payment_amount: number | null; payment_bank: string | null; payment_date: string | null;
     revision_note: string | null;
     refers_to_job_id: string | null;

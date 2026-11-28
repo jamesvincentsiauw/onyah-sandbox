@@ -410,7 +410,7 @@ func (s *Server) pasteDraft(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return 0, nil, err
 		}
-		res, _, err := s.Classifier.Classify(ctx, classify.Request{Messages: msgs, Context: cctx, Today: domain.Today(s.Now())})
+		res, _, err := s.Classifier.Classify(ctx, classify.Request{Messages: msgs, Context: cctx, Today: s.Now()})
 		if err != nil {
 			s.Log.Error("classify paste", "err", err)
 			return 0, nil, apiErr(http.StatusBadGateway, "classify_failed", "Gagal membaca chat, coba lagi sebentar lagi")

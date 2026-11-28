@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/classify"
-	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/domain"
 	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/whatsapp"
 )
 
@@ -189,7 +188,7 @@ func (s *Server) processNumber(ctx context.Context, number string) error {
 	if err != nil {
 		return err
 	}
-	res, _, err := s.Classifier.Classify(ctx, classify.Request{Messages: append(earlier, msgs...), Context: cctx, Today: domain.Today(s.Now())})
+	res, _, err := s.Classifier.Classify(ctx, classify.Request{Messages: append(earlier, msgs...), Context: cctx, Today: s.Now()})
 	if err != nil {
 		return err
 	}

@@ -37,6 +37,8 @@ type Extracted struct {
 	Addon                 *string `json:"addon"`
 	VideoCount            *int    `json:"video_count"`
 	RequestedDeadlineText *string `json:"requested_deadline_text"`
+	RequestedDeadlineDate *string `json:"requested_deadline_date"`
+	RequestedDeadlineTime *string `json:"requested_deadline_time"`
 	PaymentAmount         *int64  `json:"payment_amount"`
 	PaymentBank           *string `json:"payment_bank"`
 	PaymentDate           *string `json:"payment_date"`
@@ -80,6 +82,7 @@ Rules:
 - Messages marked [Sonia] are Sonia's own replies; use them as evidence (a price she confirms, an order she accepts), not as the customer's request.
 - If several things happen, pick the one that needs a record most, in this order: cancel, payment, order, raw, revision, other, and still fill every field you can see.
 - Only fill a field when the chat states it. Never guess prices, amounts or dates. Use null otherwise.
+- requested_deadline_date and requested_deadline_time: when the customer asks for the video by a specific day or hour, resolve it against today's date in Asia/Jakarta ("nanti malam jam 11" is today 23:00, "besok sore jam 4" is tomorrow 16:00, "Senin" is the coming Monday with no time). Date as YYYY-MM-DD, time as 24-hour HH:MM. Null when the chat gives no day or hour, or when it is too vague ("secepatnya", "kapan aja").
 - payment_amount is an integer in rupiah ("500rb" is 500000, "1,5jt" is 1500000). payment_date is YYYY-MM-DD.
 - refers_to_job_id: when the chat is about a video listed in the customer context (for example "yang kemarin udah?"), copy that job id; never invent one.
 - refers_to_draft_id: when the chat cancels or changes a request that is still an unsaved draft listed in the context, copy that draft id; never invent one. For a cancel, fill refers_to_draft_id or refers_to_job_id when the context lets you tell which one; prefer the most recent matching one when the customer says "yang terakhir".
@@ -96,13 +99,15 @@ var schema = map[string]any{
 		"extracted": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
-			"required": []string{"service", "addon", "video_count", "requested_deadline_text", "payment_amount",
+			"required": []string{"service", "addon", "video_count", "requested_deadline_text", "requested_deadline_date", "requested_deadline_time", "payment_amount",
 				"payment_bank", "payment_date", "revision_note", "refers_to_job_id", "refers_to_draft_id"},
 			"properties": map[string]any{
 				"service":                 nullableEnum("single", "pkg10", "pkg20"),
 				"addon":                   nullableEnum("instant", "same_day", "next_day", "regular"),
 				"video_count":             map[string]any{"type": []string{"integer", "null"}},
 				"requested_deadline_text": map[string]any{"type": []string{"string", "null"}},
+				"requested_deadline_date": map[string]any{"type": []string{"string", "null"}},
+				"requested_deadline_time": map[string]any{"type": []string{"string", "null"}},
 				"payment_amount":          map[string]any{"type": []string{"integer", "null"}},
 				"payment_bank":            map[string]any{"type": []string{"string", "null"}},
 				"payment_date":            map[string]any{"type": []string{"string", "null"}},
@@ -126,7 +131,7 @@ var supportedImage = map[string]bool{"image/jpeg": true, "image/png": true, "ima
 func (c *Classifier) Classify(ctx context.Context, req Request) (Result, Usage, error) {
 	var blocks []anthropic.BetaContentBlockParamUnion
 	var transcript strings.Builder
-	fmt.Fprintf(&transcript, "Today is %s (Asia/Jakarta).\n\n", req.Today.Format("Monday 2006-01-02"))
+	fmt.Fprintf(&transcript, "Now is %s (Asia/Jakarta).\n\n", req.Today.In(jakarta).Format("Monday 2006-01-02 15:04"))
 	if req.Context != "" {
 		fmt.Fprintf(&transcript, "Customer context:\n%s\n\n", req.Context)
 	}
@@ -196,6 +201,17 @@ func (c *Classifier) Classify(ctx context.Context, req Request) (Result, Usage, 
 		return Result{}, usage, fmt.Errorf("parse model output (stop %s): %w", resp.StopReason, err)
 	}
 	// The model sometimes emits zero-width joiners and stray quotes; they render as gaps in the UI.
+	// Drop a requested deadline the model wrote in the wrong format instead of passing it on.
+	if d := out.Extracted.RequestedDeadlineDate; d != nil {
+		if _, err := time.Parse("2006-01-02", *d); err != nil {
+			out.Extracted.RequestedDeadlineDate, out.Extracted.RequestedDeadlineTime = nil, nil
+		}
+	}
+	if t := out.Extracted.RequestedDeadlineTime; t != nil {
+		if _, err := time.Parse("15:04", *t); err != nil || out.Extracted.RequestedDeadlineDate == nil {
+			out.Extracted.RequestedDeadlineTime = nil
+		}
+	}
 	out.Summary = strings.Map(func(r rune) rune {
 		switch r {
 		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
