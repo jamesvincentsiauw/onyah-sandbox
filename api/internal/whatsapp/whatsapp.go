@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +48,9 @@ type Message struct {
 	MediaMime   string
 	SentAt      time.Time
 	Raw         json.RawMessage
+	// ButtonID is set when the message is a tap on one of our reply buttons.
+	ButtonID  string
+	Forwarded bool
 }
 
 type payload struct {
@@ -73,6 +79,16 @@ type rawMessage struct {
 	Button   *struct {
 		Text string `json:"text"`
 	} `json:"button"`
+	Interactive *struct {
+		Type        string `json:"type"`
+		ButtonReply *struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"button_reply"`
+	} `json:"interactive"`
+	Context *struct {
+		Forwarded bool `json:"forwarded"`
+	} `json:"context"`
 }
 
 type mediaPart struct {
@@ -167,7 +183,13 @@ func convert(raw json.RawMessage, direction string, names map[string]string) (Me
 		if r.Button != nil {
 			m.Body = r.Button.Text
 		}
+	case "interactive":
+		if r.Interactive != nil && r.Interactive.ButtonReply != nil {
+			m.ButtonID = r.Interactive.ButtonReply.ID
+			m.Body = r.Interactive.ButtonReply.Title
+		}
 	}
+	m.Forwarded = r.Context != nil && r.Context.Forwarded
 	if media != nil {
 		m.MediaID, m.MediaMime = media.ID, media.MimeType
 		m.Body = strings.TrimSpace(media.Caption + " " + media.Filename)
@@ -251,4 +273,116 @@ func (c *Client) getJSON(ctx context.Context, url string, out any) error {
 		return fmt.Errorf("graph %s: status %d: %s", url, resp.StatusCode, b)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// Sender sends messages from the business number. Free-form messages only reach a number that wrote
+// to the business in the last 24 hours; outside that window Meta rejects them (error 131047).
+type Sender struct {
+	Client
+	PhoneNumberID string
+}
+
+type Button struct {
+	ID    string
+	Title string // max 20 characters
+}
+
+var ErrWindowClosed = fmt.Errorf("whatsapp: 24 hour window closed")
+
+func (s *Sender) send(ctx context.Context, payload map[string]any) (string, error) {
+	payload["messaging_product"] = "whatsapp"
+	b, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphBase+"/"+s.PhoneNumberID+"/messages", bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Messages []struct {
+			ID string `json:"id"`
+		} `json:"messages"`
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out)
+	if out.Error != nil {
+		if out.Error.Code == 131047 {
+			return "", ErrWindowClosed
+		}
+		return "", fmt.Errorf("whatsapp send: %d %s", out.Error.Code, out.Error.Message)
+	}
+	if resp.StatusCode != http.StatusOK || len(out.Messages) == 0 {
+		return "", fmt.Errorf("whatsapp send: status %d", resp.StatusCode)
+	}
+	return out.Messages[0].ID, nil
+}
+
+func (s *Sender) SendText(ctx context.Context, to, body string) (string, error) {
+	return s.send(ctx, map[string]any{"to": to, "type": "text", "text": map[string]any{"body": body}})
+}
+
+// SendButtons sends up to three reply buttons under a text body (max 1024 characters).
+func (s *Sender) SendButtons(ctx context.Context, to, body string, buttons []Button) (string, error) {
+	var bs []map[string]any
+	for _, b := range buttons {
+		bs = append(bs, map[string]any{"type": "reply", "reply": map[string]any{"id": b.ID, "title": b.Title}})
+	}
+	if len(body) > 1024 {
+		body = body[:1000] + "..."
+	}
+	return s.send(ctx, map[string]any{"to": to, "type": "interactive", "interactive": map[string]any{
+		"type": "button", "body": map[string]any{"text": body}, "action": map[string]any{"buttons": bs},
+	}})
+}
+
+// SendLink sends a text with one button that opens a URL.
+func (s *Sender) SendLink(ctx context.Context, to, body, label, url string) (string, error) {
+	return s.send(ctx, map[string]any{"to": to, "type": "interactive", "interactive": map[string]any{
+		"type": "cta_url", "body": map[string]any{"text": body},
+		"action": map[string]any{"name": "cta_url", "parameters": map[string]any{"display_text": label, "url": url}},
+	}})
+}
+
+// SendDocument uploads a file and sends it as a document message.
+func (s *Sender) SendDocument(ctx context.Context, to string, data []byte, mime, filename, caption string) (string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	w.WriteField("messaging_product", "whatsapp")
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, filename))
+	h.Set("Content-Type", mime)
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return "", err
+	}
+	part.Write(data)
+	w.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphBase+"/"+s.PhoneNumberID+"/media", &buf)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := s.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var up struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&up); err != nil || up.ID == "" {
+		return "", fmt.Errorf("whatsapp media upload: status %d", resp.StatusCode)
+	}
+	return s.send(ctx, map[string]any{"to": to, "type": "document", "document": map[string]any{
+		"id": up.ID, "filename": filename, "caption": caption,
+	}})
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/auth"
 	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/domain"
+	"github.com/jamesvincentsiauw/onyah-sandbox/api/internal/whatsapp"
 )
 
 type User struct {
@@ -96,6 +97,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &st); err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	for i, n := range st.OwnerNumbers {
+		st.OwnerNumbers[i] = whatsapp.NormalizeNumber(n)
 	}
 	if err := st.Validate(); err != nil {
 		s.fail(w, r, badRequest(err.Error()))

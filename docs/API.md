@@ -238,3 +238,75 @@ returns the stored result instead of creating records twice.
 | GET, POST | `/api/webhooks/whatsapp` | Meta (verify challenge, then signed message events) |
 | GET | `/api/cron/daily` | Vercel Cron with `Authorization: Bearer $CRON_SECRET`: classifies quiet bursts, sends the daily recap push once per date |
 | GET | `/api/health` | anyone, `{ok: true}` |
+
+## Klien bulanan (monthly clients)
+
+Separate from customers, jobs and the order Inbox. A monthly client (Niaghania) has a price list; Sonia logs
+videos and events as they happen and bills once a month on the client's `invoice_day` (23): the period runs
+from the day after the previous invoice day through the invoice day (24 Nov to 23 Dec).
+
+Messages from `settings.owner_numbers` (Sonia's own WhatsApp) never become customer drafts. The API reads
+them as notes about monthly clients, replies on WhatsApp with the items and total plus buttons Catat / Edit /
+Abaikan, and Edit links to `/klien/catatan/{noteId}` in the web app.
+
+### Shapes
+
+```ts
+type Rate = { code: string; label: string; kind: "base" | "addon" | "daily"; amount: number; sort: number; active: boolean };
+// base = the video or event itself; addon = added to one video (SDE, Next Day); daily = once per day (ongkos pulang).
+// "sde" on a Saturday or Sunday is priced as "weekend_sde" automatically.
+
+type PriceLine = { code: string; label: string; amount: number };
+
+type MonthlyClient = { id: string; name: string; invoice_day: number; notes: string; created_at: string };
+
+type ClientEntry = {
+  id: string; entry_date: string; base_code: string; addon_codes: string[]; description: string;
+  amount: number; lines: PriceLine[]; note_id: string | null; created_at: string;
+};  // amount and lines are frozen when saved
+
+type DailyCharge = { date: string; code: string; label: string; amount: number; note_id: string | null };
+
+type ClientInvoice = {
+  id: string; number: string; period_start: string; period_end: string; total: number;
+  created_at: string; sent_at: string | null;
+};
+
+type ClientNote = {
+  id: string; client_id: string | null; client_name: string | null; source: "whatsapp" | "paste";
+  text: string; status: "pending" | "confirmed" | "dismissed"; summary: string;
+  proposed: {
+    entries: { entry_date: string; base_code: string; addon_codes: string[]; description: string;
+               amount: number; lines: PriceLine[]; error?: string }[];
+    daily_charges: { date: string; code: string; label: string; amount: number; error?: string }[];
+    total: number; unclear: string | null;
+  };
+  created_at: string; decided_at: string | null;
+};
+```
+
+Settings gain `owner_numbers: string[]`, `business_name`, `invoice_bank` (multi-line: bank, account number,
+name), `invoice_footer`.
+
+### Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/clients` | | `(MonthlyClient & {period: {start, end}, total, entries})[]` for the current period |
+| POST | `/api/clients` | `{name, invoice_day?, notes?}` + Idempotency-Key | `201 MonthlyClient` |
+| PATCH | `/api/clients/{id}` | `{name?, invoice_day?, notes?}` | `MonthlyClient` |
+| GET | `/api/clients/{id}?end=YYYY-MM-DD` | | `{client, rates: Rate[], period: {start, end}, entries: ClientEntry[], daily_charges: DailyCharge[], total, invoice: ClientInvoice \| null}`; `end` picks the period containing that day, default today |
+| PUT | `/api/clients/{id}/rates` | `Rate[]` (full list; rates left out are turned off) | `Rate[]` |
+| POST | `/api/clients/{id}/entries` | `{entry_date, base_code, addon_codes, description}` + Idempotency-Key | `201 ClientEntry` |
+| DELETE | `/api/client-entries/{id}` | | `204` |
+| POST | `/api/clients/{id}/daily` | `{date, code}` | `204` (once per day and code) |
+| DELETE | `/api/clients/{id}/daily/{date}/{code}` | | `204` |
+| POST | `/api/clients/{id}/invoices` | `{period_end?}` | `ClientInvoice` (same number on repeat; total refreshed); `409 empty_period` |
+| GET | `/api/client-invoices/{id}/pdf` | | `application/pdf` |
+| POST | `/api/client-invoices/{id}/send` | | `{sent}`; `409 window_closed` when Sonia has not messaged the business number in 24 hours |
+| GET | `/api/client-notes?status=pending` | | `ClientNote[]` newest first |
+| POST | `/api/client-notes/paste` | `{text}` + Idempotency-Key | `201 ClientNote` (runs the model) |
+| GET | `/api/client-notes/{id}` | | `ClientNote` |
+| PUT | `/api/client-notes/{id}` | `{client_id, entries, daily_charges}` (amounts are recomputed) | `ClientNote`; `409 note_not_pending` |
+| POST | `/api/client-notes/{id}/confirm` | + Idempotency-Key | `{note, result: {entries, daily_charges, total, period_total, period, client_name}, already_confirmed}` |
+| POST | `/api/client-notes/{id}/dismiss` | | `ClientNote` |

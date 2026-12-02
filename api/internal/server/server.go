@@ -23,6 +23,7 @@ type Config struct {
 	VAPIDPublicKey  string
 	VAPIDPrivateKey string
 	VAPIDSubject    string
+	AppURL          string
 }
 
 type Server struct {
@@ -30,6 +31,7 @@ type Server struct {
 	Sessions   *auth.Sessions
 	Classifier *classify.Classifier
 	WA         *whatsapp.Client
+	Send       *whatsapp.Sender
 	Cfg        Config
 	Now        func() time.Time
 	Log        *slog.Logger
@@ -81,6 +83,25 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/push/public-key", s.authed(s.pushPublicKey))
 	mux.HandleFunc("POST /api/push/subscribe", s.authed(s.pushSubscribe))
 	mux.HandleFunc("POST /api/push/test", s.authed(s.pushTest))
+
+	mux.HandleFunc("GET /api/clients", s.authed(s.listClients))
+	mux.HandleFunc("POST /api/clients", s.authed(s.createClient))
+	mux.HandleFunc("GET /api/clients/{id}", s.authed(s.getClient))
+	mux.HandleFunc("PATCH /api/clients/{id}", s.authed(s.patchClient))
+	mux.HandleFunc("PUT /api/clients/{id}/rates", s.authed(s.putRates))
+	mux.HandleFunc("POST /api/clients/{id}/entries", s.authed(s.createEntry))
+	mux.HandleFunc("POST /api/clients/{id}/daily", s.authed(s.addDaily))
+	mux.HandleFunc("DELETE /api/clients/{id}/daily/{date}/{code}", s.authed(s.deleteDaily))
+	mux.HandleFunc("POST /api/clients/{id}/invoices", s.authed(s.createInvoice))
+	mux.HandleFunc("DELETE /api/client-entries/{id}", s.authed(s.deleteEntry))
+	mux.HandleFunc("GET /api/client-invoices/{id}/pdf", s.authed(s.getInvoicePDF))
+	mux.HandleFunc("POST /api/client-invoices/{id}/send", s.authed(s.sendInvoice))
+	mux.HandleFunc("GET /api/client-notes", s.authed(s.listNotes))
+	mux.HandleFunc("POST /api/client-notes/paste", s.authed(s.pasteNote))
+	mux.HandleFunc("GET /api/client-notes/{id}", s.authed(s.getNote))
+	mux.HandleFunc("PUT /api/client-notes/{id}", s.authed(s.putNote))
+	mux.HandleFunc("POST /api/client-notes/{id}/confirm", s.authed(s.confirmNote))
+	mux.HandleFunc("POST /api/client-notes/{id}/dismiss", s.authed(s.dismissNote))
 
 	mux.HandleFunc("GET /api/webhooks/whatsapp", s.webhookVerify)
 	mux.HandleFunc("POST /api/webhooks/whatsapp", s.webhookReceive)

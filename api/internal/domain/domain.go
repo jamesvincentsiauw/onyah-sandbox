@@ -34,10 +34,17 @@ type Settings struct {
 	EndOfDayNote      string `json:"end_of_day_note"`
 	// QuietMinutes is how long a chat must be silent before its messages are read as one burst.
 	QuietMinutes int `json:"quiet_minutes"`
+	// OwnerNumbers are Sonia's own WhatsApp numbers: their messages are notes for monthly clients,
+	// not customer orders, and invoices are sent to them.
+	OwnerNumbers  []string `json:"owner_numbers"`
+	BusinessName  string   `json:"business_name"`
+	InvoiceBank   string   `json:"invoice_bank"`
+	InvoiceFooter string   `json:"invoice_footer"`
 }
 
 func DefaultSettings() Settings {
-	return Settings{InstantHours: 4, SameDayCutoff: "12:00", ExpiryWarningDays: 3, EndOfDayNote: "19:00", QuietMinutes: 3}
+	return Settings{InstantHours: 4, SameDayCutoff: "12:00", ExpiryWarningDays: 3, EndOfDayNote: "19:00", QuietMinutes: 3,
+		OwnerNumbers: []string{"6281319873140"}}
 }
 
 func (s Settings) Validate() error {
@@ -46,6 +53,9 @@ func (s Settings) Validate() error {
 	}
 	if _, err := time.Parse("15:04", s.SameDayCutoff); err != nil {
 		return fmt.Errorf("same_day_cutoff harus format JJ:MM")
+	}
+	if len(s.OwnerNumbers) > 5 {
+		return fmt.Errorf("nomor pemilik maksimal 5")
 	}
 	if s.QuietMinutes < 0 || s.QuietMinutes > 60 {
 		return fmt.Errorf("quiet_minutes harus 0 sampai 60")
@@ -180,4 +190,14 @@ func ComputeDeadline(addon string, raw time.Time, s Settings) Deadline {
 func Today(now time.Time) time.Time {
 	l := now.In(Jakarta)
 	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, Jakarta)
+}
+
+// IsOwner reports whether a WhatsApp number (digits) is one of Sonia's own numbers.
+func (s Settings) IsOwner(number string) bool {
+	for _, n := range s.OwnerNumbers {
+		if n == number {
+			return true
+		}
+	}
+	return false
 }

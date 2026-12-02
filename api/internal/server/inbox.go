@@ -46,7 +46,17 @@ func (s *Server) webhookReceive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	st, err := s.settings(ctx, s.DB)
+	if err != nil {
+		s.Log.Error("webhook settings", "err", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	var owner []whatsapp.Message
 	for _, m := range msgs {
+		if st.IsOwner(m.Number) {
+			owner = append(owner, m)
+		}
 		_, err := s.DB.Exec(ctx, `INSERT INTO wa_messages (wamid, wa_number, contact_name, direction, kind, body,
 			wa_media_id, media_mime, sent_at, raw) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (wamid) DO NOTHING`,
@@ -57,7 +67,20 @@ func (s *Server) webhookReceive(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if len(owner) == 0 || s.Send == nil {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	// Answer Meta first, then read Sonia's note and reply on WhatsApp; the work keeps running
+	// after the response is flushed.
+	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(http.StatusOK)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	s.handleOwner(bg, owner)
 }
 
 // processQuiet classifies chats that went quiet. Each number is handled in its own transaction with
@@ -77,8 +100,10 @@ func (s *Server) processPending(ctx context.Context, limit int, force bool, numb
 	if force {
 		cutoff = s.Now().Add(time.Minute)
 	}
+	// Sonia's own numbers carry notes for monthly clients, never customer orders.
 	rows, err := s.DB.Query(ctx, `SELECT wa_number FROM wa_messages WHERE burst_id IS NULL AND ($3 = '' OR wa_number = $3)
-		GROUP BY wa_number HAVING max(sent_at) < $1 ORDER BY min(sent_at) LIMIT $2`, cutoff, limit, number)
+		AND NOT (wa_number = ANY($4)) GROUP BY wa_number HAVING max(sent_at) < $1 ORDER BY min(sent_at) LIMIT $2`,
+		cutoff, limit, number, st.OwnerNumbers)
 	if err != nil {
 		return 0, err
 	}
@@ -270,10 +295,16 @@ func (s *Server) inboxMessages(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 	ctx := r.Context()
+	st, err := s.settings(ctx, s.DB)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	rows, err := s.DB.Query(ctx, `SELECT m.wa_number, c.id, COALESCE(c.name, (SELECT contact_name FROM wa_messages x
 		WHERE x.wa_number = m.wa_number AND contact_name <> '' ORDER BY sent_at DESC LIMIT 1), '')
 		FROM wa_messages m LEFT JOIN customers c ON c.wa_number = m.wa_number
-		GROUP BY m.wa_number, c.id, c.name ORDER BY max(m.sent_at) DESC LIMIT 30`)
+		WHERE NOT (m.wa_number = ANY($1))
+		GROUP BY m.wa_number, c.id, c.name ORDER BY max(m.sent_at) DESC LIMIT 30`, st.OwnerNumbers)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -339,7 +370,7 @@ func (s *Server) inboxWaiting(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.Query(ctx, `SELECT m.wa_number, c.id, COALESCE(c.name, NULLIF(max(m.contact_name), ''), ''),
 		count(*)::int, max(m.sent_at)
 		FROM wa_messages m LEFT JOIN customers c ON c.wa_number = m.wa_number
-		WHERE m.burst_id IS NULL GROUP BY m.wa_number, c.id, c.name ORDER BY max(m.sent_at)`)
+		WHERE m.burst_id IS NULL AND NOT (m.wa_number = ANY($1)) GROUP BY m.wa_number, c.id, c.name ORDER BY max(m.sent_at)`, st.OwnerNumbers)
 	if err != nil {
 		s.fail(w, r, err)
 		return

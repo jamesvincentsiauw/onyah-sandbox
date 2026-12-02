@@ -200,7 +200,6 @@ func (c *Classifier) Classify(ctx context.Context, req Request) (Result, Usage, 
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		return Result{}, usage, fmt.Errorf("parse model output (stop %s): %w", resp.StopReason, err)
 	}
-	// The model sometimes emits zero-width joiners and stray quotes; they render as gaps in the UI.
 	// Drop a requested deadline the model wrote in the wrong format instead of passing it on.
 	if d := out.Extracted.RequestedDeadlineDate; d != nil {
 		if _, err := time.Parse("2006-01-02", *d); err != nil {
@@ -212,15 +211,7 @@ func (c *Classifier) Classify(ctx context.Context, req Request) (Result, Usage, 
 			out.Extracted.RequestedDeadlineTime = nil
 		}
 	}
-	out.Summary = strings.Map(func(r rune) rune {
-		switch r {
-		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
-			return -1
-		}
-		return r
-	}, out.Summary)
-	out.Summary = strings.Join(strings.Fields(out.Summary), " ")
-	out.Summary = strings.Trim(out.Summary, `"'}`)
+	out.Summary = cleanText(out.Summary)
 	return out, usage, nil
 }
 
@@ -230,3 +221,17 @@ var jakarta = func() *time.Location {
 	}
 	return time.FixedZone("WIB", 7*60*60)
 }()
+
+// cleanText removes zero-width characters, collapses spaces and trims stray quotes or braces
+// the model sometimes leaves around a sentence.
+func cleanText(v string) string {
+	v = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+			return -1
+		}
+		return r
+	}, v)
+	v = strings.Join(strings.Fields(v), " ")
+	return strings.Trim(v, `"'}`)
+}

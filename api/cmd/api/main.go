@@ -37,11 +37,17 @@ func main() {
 	if model == "" {
 		model = "claude-opus-5-5"
 	}
+	waClient := &whatsapp.Client{Token: os.Getenv("WHATSAPP_ACCESS_TOKEN"), HTTP: &http.Client{Timeout: 30 * time.Second}}
+	appURL := os.Getenv("APP_URL")
+	if appURL == "" {
+		appURL = "https://onyah-sandbox.vercel.app"
+	}
 	srv := &server.Server{
 		DB:         pool,
 		Sessions:   sessions,
 		Classifier: &classify.Classifier{Client: anthropic.NewClient(), Model: model},
-		WA:         &whatsapp.Client{Token: os.Getenv("WHATSAPP_ACCESS_TOKEN"), HTTP: &http.Client{Timeout: 20 * time.Second}},
+		WA:         waClient,
+		Send:       &whatsapp.Sender{Client: *waClient, PhoneNumberID: os.Getenv("WHATSAPP_PHONE_NUMBER_ID")},
 		Cfg: server.Config{
 			VerifyToken:     os.Getenv("WHATSAPP_VERIFY_TOKEN"),
 			AppSecret:       os.Getenv("META_APP_SECRET"),
@@ -49,6 +55,7 @@ func main() {
 			VAPIDPublicKey:  os.Getenv("VAPID_PUBLIC_KEY"),
 			VAPIDPrivateKey: os.Getenv("VAPID_PRIVATE_KEY"),
 			VAPIDSubject:    os.Getenv("VAPID_SUBJECT"),
+			AppURL:          appURL,
 		},
 		Now: time.Now,
 		Log: log,
