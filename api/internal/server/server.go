@@ -24,6 +24,8 @@ type Config struct {
 	VAPIDPrivateKey string
 	VAPIDSubject    string
 	AppURL          string
+	InvoiceTemplate string
+	TemplateLang    string
 }
 
 type Server struct {
@@ -106,6 +108,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/webhooks/whatsapp", s.webhookVerify)
 	mux.HandleFunc("POST /api/webhooks/whatsapp", s.webhookReceive)
 	mux.HandleFunc("GET /api/cron/daily", s.cronDaily)
+	mux.HandleFunc("GET /api/cron/invoices", s.cronInvoices)
 
 	return s.recoverer(mux)
 }

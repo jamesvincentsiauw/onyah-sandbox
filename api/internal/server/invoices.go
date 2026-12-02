@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -37,17 +38,34 @@ func (s *Server) createInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, id := r.Context(), r.PathValue("id")
+	day := domain.Today(s.Now())
+	if in.PeriodEnd != "" {
+		t, err := time.ParseInLocation(dateFmt, in.PeriodEnd, domain.Jakarta)
+		if err != nil {
+			s.fail(w, r, badRequest("Format tanggal harus YYYY-MM-DD"))
+			return
+		}
+		day = t
+	}
 	var inv ClientInvoice
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var err error
+		inv, err = s.createInvoiceTx(ctx, tx, id, day)
+		return err
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, inv)
+}
+
+func (s *Server) createInvoiceTx(ctx context.Context, tx pgx.Tx, id string, day time.Time) (ClientInvoice, error) {
+	var inv ClientInvoice
+	err := func() error {
 		c, err := s.oneClient(ctx, tx, id)
 		if err != nil {
 			return err
-		}
-		day := domain.Today(s.Now())
-		if in.PeriodEnd != "" {
-			if day, err = time.ParseInLocation(dateFmt, in.PeriodEnd, domain.Jakarta); err != nil {
-				return badRequest("Format tanggal harus YYYY-MM-DD")
-			}
 		}
 		start, end := domain.PeriodFor(day, c.InvoiceDay)
 		es, ds, err := s.clientEntries(ctx, tx, id, start, end)
@@ -67,12 +85,8 @@ func (s *Server) createInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		inv, err = s.invoiceFor(ctx, tx, `WHERE client_id = $1 AND period_end = $2`, id, end)
 		return err
-	})
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, inv)
+	}()
+	return inv, err
 }
 
 func (s *Server) invoicePDF(ctx context.Context, invID string) (ClientInvoice, []byte, string, error) {
@@ -136,22 +150,119 @@ func (s *Server) sendInvoice(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, apiErr(http.StatusServiceUnavailable, "whatsapp_off", "WhatsApp belum disambungkan"))
 		return
 	}
-	caption := fmt.Sprintf("Invoice %s\nPeriode %s s.d. %s\nTotal %s", inv.Number, shortDate(inv.PeriodStart), shortDate(inv.PeriodEnd), rupiah(inv.Total))
-	sent := 0
-	for _, n := range st.OwnerNumbers {
-		if _, err := s.Send.SendDocument(ctx, n, b, "application/pdf", name, caption); err != nil {
-			if errors.Is(err, whatsapp.ErrWindowClosed) {
-				s.fail(w, r, apiErr(http.StatusConflict, "window_closed",
-					"WhatsApp cuma bisa kirim ke nomor Sonia kalau Sonia chat nomor bisnis dalam 24 jam terakhir. Kirim chat apa aja ke nomor bisnis, lalu coba lagi, atau pakai tombol Bagikan."))
-				return
-			}
-			s.fail(w, r, err)
+	sent, err := s.deliverInvoice(ctx, inv, b, name, st.OwnerNumbers)
+	if err != nil {
+		if errors.Is(err, whatsapp.ErrWindowClosed) {
+			s.fail(w, r, apiErr(http.StatusConflict, "window_closed",
+				"WhatsApp belum bisa kirim ke nomor Sonia: template invoice belum disetujui Meta dan Sonia belum chat nomor bisnis dalam 24 jam terakhir. Kirim chat apa aja ke nomor bisnis, lalu coba lagi, atau pakai tombol Bagikan."))
 			return
+		}
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"sent": sent})
+}
+
+// deliverInvoice sends the PDF as a plain document inside the 24 hour window, and through the
+// approved template otherwise.
+func (s *Server) deliverInvoice(ctx context.Context, inv ClientInvoice, pdf []byte, name string, to []string) (int, error) {
+	caption := fmt.Sprintf("Invoice %s\nPeriode %s s.d. %s\nTotal %s", inv.Number, shortDate(inv.PeriodStart), shortDate(inv.PeriodEnd), rupiah(inv.Total))
+	period := fmt.Sprintf("%s s.d. %s", shortDate(inv.PeriodStart), shortDate(inv.PeriodEnd))
+	sent := 0
+	for _, n := range to {
+		// Meta may accept a free-form message outside the window and drop it later, so pick the
+		// route from Sonia's last message instead of waiting for an error.
+		var last *time.Time
+		if err := s.DB.QueryRow(ctx, `SELECT max(sent_at) FROM wa_messages WHERE wa_number = $1 AND direction = 'in'`, n).Scan(&last); err != nil {
+			return sent, err
+		}
+		open := last != nil && s.Now().Sub(*last) < 23*time.Hour
+		var err error
+		switch {
+		case open:
+			_, err = s.Send.SendDocument(ctx, n, pdf, "application/pdf", name, caption)
+		case s.Cfg.InvoiceTemplate != "":
+			_, err = s.Send.SendTemplateDocument(ctx, n, s.Cfg.InvoiceTemplate, s.Cfg.TemplateLang, pdf, name,
+				[]string{inv.Number, period, rupiah(inv.Total)})
+			if err != nil {
+				s.Log.Error("invoice template", "err", err)
+				err = whatsapp.ErrWindowClosed
+			}
+		default:
+			err = whatsapp.ErrWindowClosed
+		}
+		if err != nil {
+			return sent, err
 		}
 		sent++
 	}
 	s.DB.Exec(ctx, `UPDATE client_invoices SET sent_at = now() WHERE id = $1`, inv.ID)
-	writeJSON(w, http.StatusOK, map[string]int{"sent": sent})
+	return sent, nil
+}
+
+// cronInvoices runs daily: for each client whose invoice day is today, it makes the invoice for the
+// period ending today and sends it to Sonia once.
+func (s *Server) cronInvoices(w http.ResponseWriter, r *http.Request) {
+	want := "Bearer " + s.Cfg.CronSecret
+	if s.Cfg.CronSecret == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	ctx := r.Context()
+	today := domain.Today(s.Now())
+	st, err := s.settings(ctx, s.DB)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	rows, err := s.DB.Query(ctx, `SELECT id FROM clients WHERE invoice_day = $1`, today.Day())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	type result struct {
+		Client string `json:"client"`
+		Number string `json:"number,omitempty"`
+		Status string `json:"status"`
+	}
+	out := []result{}
+	for _, id := range ids {
+		var inv ClientInvoice
+		err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+			var err error
+			inv, err = s.createInvoiceTx(ctx, tx, id, today)
+			return err
+		})
+		var ae *APIError
+		switch {
+		case errors.As(err, &ae) && ae.Code == "empty_period":
+			out = append(out, result{Client: id, Status: "empty"})
+			continue
+		case err != nil:
+			s.Log.Error("cron invoice", "client", id, "err", err)
+			out = append(out, result{Client: id, Status: "error"})
+			continue
+		case inv.SentAt != nil:
+			out = append(out, result{Client: id, Number: inv.Number, Status: "already_sent"})
+			continue
+		}
+		_, pdf, name, err := s.invoicePDF(ctx, inv.ID)
+		if err == nil {
+			_, err = s.deliverInvoice(ctx, inv, pdf, name, st.OwnerNumbers)
+		}
+		if err != nil {
+			s.Log.Error("cron invoice send", "client", id, "err", err)
+			out = append(out, result{Client: id, Number: inv.Number, Status: "send_failed"})
+			continue
+		}
+		out = append(out, result{Client: id, Number: inv.Number, Status: "sent"})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"day": today.Format(dateFmt), "clients": out})
 }
 
 // latin keeps the PDF's core font readable: it covers Latin-1 only.

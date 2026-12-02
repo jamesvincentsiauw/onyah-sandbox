@@ -353,6 +353,36 @@ func (s *Sender) SendLink(ctx context.Context, to, body, label, url string) (str
 
 // SendDocument uploads a file and sends it as a document message.
 func (s *Sender) SendDocument(ctx context.Context, to string, data []byte, mime, filename, caption string) (string, error) {
+	id, err := s.upload(ctx, data, mime, filename)
+	if err != nil {
+		return "", err
+	}
+	return s.send(ctx, map[string]any{"to": to, "type": "document", "document": map[string]any{
+		"id": id, "filename": filename, "caption": caption,
+	}})
+}
+
+// SendTemplateDocument sends an approved template whose header is a document. Templates reach a
+// number at any time, outside the 24 hour window.
+func (s *Sender) SendTemplateDocument(ctx context.Context, to, name, lang string, data []byte, filename string, body []string) (string, error) {
+	id, err := s.upload(ctx, data, "application/pdf", filename)
+	if err != nil {
+		return "", err
+	}
+	var params []map[string]any
+	for _, v := range body {
+		params = append(params, map[string]any{"type": "text", "text": v})
+	}
+	return s.send(ctx, map[string]any{"to": to, "type": "template", "template": map[string]any{
+		"name": name, "language": map[string]any{"code": lang},
+		"components": []map[string]any{
+			{"type": "header", "parameters": []map[string]any{{"type": "document", "document": map[string]any{"id": id, "filename": filename}}}},
+			{"type": "body", "parameters": params},
+		},
+	}})
+}
+
+func (s *Sender) upload(ctx context.Context, data []byte, mime, filename string) (string, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	w.WriteField("messaging_product", "whatsapp")
@@ -382,7 +412,5 @@ func (s *Sender) SendDocument(ctx context.Context, to string, data []byte, mime,
 	if err := json.NewDecoder(resp.Body).Decode(&up); err != nil || up.ID == "" {
 		return "", fmt.Errorf("whatsapp media upload: status %d", resp.StatusCode)
 	}
-	return s.send(ctx, map[string]any{"to": to, "type": "document", "document": map[string]any{
-		"id": up.ID, "filename": filename, "caption": caption,
-	}})
+	return up.ID, nil
 }
