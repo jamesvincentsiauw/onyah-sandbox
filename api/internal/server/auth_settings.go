@@ -113,3 +113,39 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, st)
 }
+
+// changePassword lets a signed-in user set a new password after proving the current one.
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decode(r, &in); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	var hash string
+	if err := s.DB.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, userID(r)).Scan(&hash); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !auth.CheckPassword(hash, in.CurrentPassword) {
+		writeErr(w, apiErr(http.StatusBadRequest, "wrong_password", "Password lama salah"))
+		return
+	}
+	if in.NewPassword == in.CurrentPassword {
+		writeErr(w, badRequest("Password baru harus beda dari yang lama"))
+		return
+	}
+	newHash, err := auth.HashPassword(in.NewPassword)
+	if err != nil {
+		writeErr(w, badRequest("Password baru minimal 10 karakter"))
+		return
+	}
+	if _, err := s.DB.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, userID(r), newHash); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

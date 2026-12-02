@@ -115,6 +115,7 @@ type Draft = {
 | POST | `/api/auth/login` | `{email, password}` | `{user: User}`, sets cookie; `401 invalid_credentials` |
 | POST | `/api/auth/logout` | | `204` |
 | GET | `/api/auth/me` | | `{user: User}` or `401` |
+| POST | `/api/auth/password` | `{current_password, new_password}` | `204`; `400 wrong_password`; new password at least 10 characters |
 
 ### Settings
 
