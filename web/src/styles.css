@@ -41,6 +41,8 @@
   --late-bg: #c42b52;
   --danger-bg: #fde4e8;
   --danger-ink: #9b1c3c;
+  --success-bg: #e3f5e9;
+  --success-ink: #1d6b3a;
   --today: #b0245a;
   --today-bg: #fce1ec;
   --later: #24427a;
@@ -87,6 +89,8 @@
     --late-bg: #ff7a66;
     --danger-bg: #3a1a22;
     --danger-ink: #ffb3a6;
+    --success-bg: #17331f;
+    --success-ink: #9fe0b5;
     --today: #f7a8cb;
     --today-bg: #4a1f35;
     --later: #bfd3f7;
@@ -1234,3 +1238,13 @@ button.tg-dayhead:hover .dn { background: var(--accent-soft); }
   .item-row .btn { grid-column: 3; grid-row: 1; }
   .item-main { grid-row: auto; }
 }
+
+/* Forms in a card: even space between fields, the result, and the button. */
+.form-stack { display: grid; gap: 16px; margin-top: 12px; }
+.form-stack .notice { margin: 0; }
+.field-hint { font-size: 0.85rem; color: var(--ink-2); }
+.field-hint.bad { color: var(--late); font-weight: 600; }
+.notice.success { background: var(--success-bg); color: var(--success-ink); }
+.field > label { font-size: 0.9rem; font-weight: 600; }
+.field > .field-hint { font-weight: 400; }
+.field > .field-hint.bad { font-weight: 600; }

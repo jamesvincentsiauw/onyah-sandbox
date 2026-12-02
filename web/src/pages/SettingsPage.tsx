@@ -261,28 +261,35 @@ function PasswordCard() {
   const [next, setNext] = useState('');
   const [again, setAgain] = useState('');
   const [pending, setPending] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+
+  const longEnough = next.length >= 10;
+  const matches = again.length > 0 && again === next;
+  const ready = current.length > 0 && longEnough && matches && !pending;
+
+  // Typing again hides the last result so an old message never sits next to new input.
+  function edit(set: (v: string) => void) {
+    return (e: React.ChangeEvent<HTMLInputElement>) => {
+      set(e.target.value);
+      setError(null);
+      setDone(false);
+    };
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setMsg(null);
-    if (next.length < 10) {
-      setMsg({ ok: false, text: 'Password baru minimal 10 karakter.' });
-      return;
-    }
-    if (next !== again) {
-      setMsg({ ok: false, text: 'Ulangi password baru belum sama.' });
-      return;
-    }
+    if (!ready) return;
     setPending(true);
+    setError(null);
     try {
       await api('/auth/password', { method: 'POST', body: { current_password: current, new_password: next } });
       setCurrent('');
       setNext('');
       setAgain('');
-      setMsg({ ok: true, text: 'Password udah diganti. Pakai password baru pas login berikutnya.' });
+      setDone(true);
     } catch (err) {
-      setMsg({ ok: false, text: errorMessage(err) });
+      setError(errorMessage(err));
     } finally {
       setPending(false);
     }
@@ -291,27 +298,36 @@ function PasswordCard() {
   return (
     <section className="card">
       <h2>Ganti password</h2>
-      <form onSubmit={submit} noValidate>
+      <form className="form-stack" onSubmit={submit} noValidate>
         <label className="field">
           <span>Password lama</span>
-          <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+          <input type="password" autoComplete="current-password" value={current} onChange={edit(setCurrent)} />
         </label>
-        <label className="field">
-          <span>
-            Password baru <span className="hint">(minimal 10 karakter)</span>
+        <div className="field">
+          <label htmlFor="pw-new">Password baru</label>
+          <input id="pw-new" type="password" autoComplete="new-password" value={next} onChange={edit(setNext)} aria-describedby="pw-len" />
+          <span id="pw-len" className={next && !longEnough ? 'field-hint bad' : 'field-hint'}>
+            {next ? (longEnough ? 'Panjangnya udah cukup.' : `${next.length} dari minimal 10 karakter.`) : 'Minimal 10 karakter.'}
           </span>
-          <input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required minLength={10} />
-        </label>
-        <label className="field">
-          <span>Ulangi password baru</span>
-          <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} required minLength={10} />
-        </label>
-        {msg && (
-          <p className={msg.ok ? 'ok-note' : 'form-error'} role={msg.ok ? 'status' : 'alert'}>
-            {msg.text}
+        </div>
+        <div className="field">
+          <label htmlFor="pw-again">Ulangi password baru</label>
+          <input id="pw-again" type="password" autoComplete="new-password" value={again} onChange={edit(setAgain)} aria-describedby="pw-match" />
+          <span id="pw-match" className={again && !matches ? 'field-hint bad' : 'field-hint'}>
+            {again ? (matches ? 'Sama dengan password baru.' : 'Belum sama dengan password baru.') : 'Ketik ulang password baru.'}
+          </span>
+        </div>
+        {error && (
+          <p className="notice danger" role="alert">
+            {error}
           </p>
         )}
-        <button type="submit" className="btn" disabled={pending || !current || !next || !again}>
+        {done && (
+          <p className="notice success" role="status">
+            Password berhasil diganti. Pakai password baru ini pas login berikutnya.
+          </p>
+        )}
+        <button type="submit" className="btn block" disabled={!ready}>
           {pending ? 'Menyimpan...' : 'Ganti password'}
         </button>
       </form>
