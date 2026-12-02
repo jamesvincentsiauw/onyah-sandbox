@@ -85,6 +85,10 @@ type rawMessage struct {
 			ID    string `json:"id"`
 			Title string `json:"title"`
 		} `json:"button_reply"`
+		ListReply *struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"list_reply"`
 	} `json:"interactive"`
 	Context *struct {
 		Forwarded bool `json:"forwarded"`
@@ -187,6 +191,10 @@ func convert(raw json.RawMessage, direction string, names map[string]string) (Me
 		if r.Interactive != nil && r.Interactive.ButtonReply != nil {
 			m.ButtonID = r.Interactive.ButtonReply.ID
 			m.Body = r.Interactive.ButtonReply.Title
+		}
+		if r.Interactive != nil && r.Interactive.ListReply != nil {
+			m.ButtonID = r.Interactive.ListReply.ID
+			m.Body = r.Interactive.ListReply.Title
 		}
 	}
 	m.Forwarded = r.Context != nil && r.Context.Forwarded
@@ -333,7 +341,7 @@ func (s *Sender) SendText(ctx context.Context, to, body string) (string, error) 
 func (s *Sender) SendButtons(ctx context.Context, to, body string, buttons []Button) (string, error) {
 	var bs []map[string]any
 	for _, b := range buttons {
-		bs = append(bs, map[string]any{"type": "reply", "reply": map[string]any{"id": b.ID, "title": b.Title}})
+		bs = append(bs, map[string]any{"type": "reply", "reply": map[string]any{"id": b.ID, "title": clip(b.Title, 20)}})
 	}
 	if len(body) > 1024 {
 		body = body[:1000] + "..."
@@ -341,6 +349,36 @@ func (s *Sender) SendButtons(ctx context.Context, to, body string, buttons []But
 	return s.send(ctx, map[string]any{"to": to, "type": "interactive", "interactive": map[string]any{
 		"type": "button", "body": map[string]any{"text": body}, "action": map[string]any{"buttons": bs},
 	}})
+}
+
+type ListRow struct {
+	ID          string
+	Title       string // max 24 characters
+	Description string // max 72 characters
+}
+
+// SendList sends a list message: one button that opens up to 10 rows.
+func (s *Sender) SendList(ctx context.Context, to, body, button string, rows []ListRow) (string, error) {
+	var rs []map[string]any
+	for _, r := range rows {
+		row := map[string]any{"id": r.ID, "title": clip(r.Title, 24)}
+		if r.Description != "" {
+			row["description"] = clip(r.Description, 72)
+		}
+		rs = append(rs, row)
+	}
+	return s.send(ctx, map[string]any{"to": to, "type": "interactive", "interactive": map[string]any{
+		"type": "list", "body": map[string]any{"text": body},
+		"action": map[string]any{"button": clip(button, 20), "sections": []map[string]any{{"title": "Item", "rows": rs}}},
+	}})
+}
+
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "."
 }
 
 // SendLink sends a text with one button that opens a URL.

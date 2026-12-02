@@ -25,6 +25,10 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 		if m.Direction != "in" {
 			continue
 		}
+		if strings.HasPrefix(m.ButtonID, "mk:") {
+			s.menuAction(ctx, m.Number, m.ButtonID)
+			continue
+		}
 		if m.ButtonID != "" {
 			s.handleOwnerButton(ctx, m)
 			continue
@@ -32,6 +36,15 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 		notes = append(notes, m)
 	}
 	if len(notes) == 0 {
+		return
+	}
+	if len(notes) == 1 && notes[0].Kind == "text" && isMenuTrigger(notes[0].Body) {
+		var id string
+		if err := s.DB.QueryRow(ctx, `SELECT id FROM wa_messages WHERE wamid = $1`, notes[0].WAMID).Scan(&id); err != nil {
+			s.Log.Error("menu trigger", "err", err)
+			return
+		}
+		s.startMenu(ctx, notes[0].Number, id)
 		return
 	}
 	number := notes[0].Number

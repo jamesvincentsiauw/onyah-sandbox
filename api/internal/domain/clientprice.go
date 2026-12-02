@@ -6,12 +6,14 @@ import (
 )
 
 type Rate struct {
-	Code   string `json:"code"`
-	Label  string `json:"label"`
-	Kind   string `json:"kind"` // base, addon, daily
-	Amount int64  `json:"amount"`
-	Sort   int    `json:"sort"`
-	Active bool   `json:"active"`
+	Code  string `json:"code"`
+	Label string `json:"label"`
+	// ShortLabel fits a WhatsApp list row (24 characters); empty falls back to Label.
+	ShortLabel string `json:"short_label"`
+	Kind       string `json:"kind"` // base, addon, daily
+	Amount     int64  `json:"amount"`
+	Sort       int    `json:"sort"`
+	Active     bool   `json:"active"`
 }
 
 type PriceLine struct {

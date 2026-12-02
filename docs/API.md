@@ -252,7 +252,8 @@ Abaikan, and Edit links to `/klien/catatan/{noteId}` in the web app.
 ### Shapes
 
 ```ts
-type Rate = { code: string; label: string; kind: "base" | "addon" | "daily"; amount: number; sort: number; active: boolean };
+type Rate = { code: string; label: string; short_label: string; kind: "base" | "addon" | "daily"; amount: number; sort: number; active: boolean };
+// short_label (max 24 characters) names the item in the WhatsApp tap menu; an empty value on PUT keeps the stored one.
 // base = the video or event itself; addon = added to one video (SDE, Next Day); daily = once per day (ongkos pulang).
 // "sde" on a Saturday or Sunday is priced as "weekend_sde" automatically.
 
@@ -310,3 +311,11 @@ name), `invoice_footer`.
 | PUT | `/api/client-notes/{id}` | `{client_id, entries, daily_charges}` (amounts are recomputed) | `ClientNote`; `409 note_not_pending` |
 | POST | `/api/client-notes/{id}/confirm` | + Idempotency-Key | `{note, result: {entries, daily_charges, total, period_total, period, client_name}, already_confirmed}` |
 | POST | `/api/client-notes/{id}/dismiss` | | `ClientNote` |
+
+### WhatsApp tap menu
+
+Sonia sends `+` (or `menu`, `catat`) to the business number. The API answers with buttons for the date
+(today, yesterday, two days ago), a list of the client's base and daily items, buttons for add-ons
+(Weekend SDE is never offered; SDE becomes it on Saturday and Sunday), then Tambah lagi / Selesai / Batal.
+Selesai sends the usual summary with Catat / Edit / Abaikan. Taps carry ids starting with `mk:`; the open
+session lives in `owner_menu` and closes after 2 idle hours.

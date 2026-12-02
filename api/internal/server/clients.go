@@ -67,7 +67,7 @@ func (s *Server) oneClient(ctx context.Context, q querier, id string) (Client, e
 }
 
 func (s *Server) clientRates(ctx context.Context, q querier, clientID string, activeOnly bool) ([]domain.Rate, error) {
-	rows, err := q.Query(ctx, `SELECT code, label, kind, amount, sort, active FROM client_rates
+	rows, err := q.Query(ctx, `SELECT code, label, short_label, kind, amount, sort, active FROM client_rates
 		WHERE client_id = $1 AND (NOT $2 OR active) ORDER BY sort, code`, clientID, activeOnly)
 	if err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func (s *Server) clientRates(ctx context.Context, q querier, clientID string, ac
 	out := []domain.Rate{}
 	for rows.Next() {
 		var r domain.Rate
-		if err := rows.Scan(&r.Code, &r.Label, &r.Kind, &r.Amount, &r.Sort, &r.Active); err != nil {
+		if err := rows.Scan(&r.Code, &r.Label, &r.ShortLabel, &r.Kind, &r.Amount, &r.Sort, &r.Active); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -325,11 +325,13 @@ func (s *Server) putRates(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, rt := range in {
-			if _, err := tx.Exec(ctx, `INSERT INTO client_rates (client_id, code, label, kind, amount, sort, active)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
+			// An empty short label keeps the stored one, so an editor that does not know the field cannot wipe it.
+			if _, err := tx.Exec(ctx, `INSERT INTO client_rates (client_id, code, label, short_label, kind, amount, sort, active)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 				ON CONFLICT (client_id, code) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind,
+				short_label = COALESCE(NULLIF(EXCLUDED.short_label, ''), client_rates.short_label),
 				amount = EXCLUDED.amount, sort = EXCLUDED.sort, active = EXCLUDED.active`,
-				id, rt.Code, strings.TrimSpace(rt.Label), rt.Kind, rt.Amount, rt.Sort, rt.Active); err != nil {
+				id, rt.Code, strings.TrimSpace(rt.Label), strings.TrimSpace(rt.ShortLabel), rt.Kind, rt.Amount, rt.Sort, rt.Active); err != nil {
 				return err
 			}
 		}
