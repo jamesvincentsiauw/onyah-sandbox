@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { addonLabel, serviceLabel } from '../lib/format';
+import { addonLabel, serviceLabel, waDigits } from '../lib/format';
 import { currentSubscription, enablePush, pushSupport } from '../lib/push';
 import type { Prices, Settings } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
@@ -17,8 +17,27 @@ const PRICE_FIELDS: { key: keyof Prices; label: string }[] = [
   { key: 'instant', label: `Add-on ${addonLabel.instant}` },
 ];
 
+// Older API responses may lack the monthly-client fields; fill them so the form stays controlled.
+function withDefaults(x: Settings): Settings {
+  return {
+    ...x,
+    owner_numbers: x.owner_numbers ?? [],
+    business_name: x.business_name ?? '',
+    invoice_bank: x.invoice_bank ?? '',
+    invoice_footer: x.invoice_footer ?? '',
+  };
+}
+
+const numbersOf = (text: string) =>
+  text
+    .split('\n')
+    .map((l) => waDigits(l))
+    .filter(Boolean);
+
 function SettingsForm({ initial }: { initial: Settings }) {
-  const [s, setS] = useState<Settings>(initial);
+  const [s, setS] = useState<Settings>(() => withDefaults(initial));
+  // Kept as typed so a half-written line is not reformatted under the cursor; parsed on save.
+  const [ownerText, setOwnerText] = useState(() => withDefaults(initial).owner_numbers.join('\n'));
   const [pending, setPending] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -27,8 +46,9 @@ function SettingsForm({ initial }: { initial: Settings }) {
     setPending(true);
     setMsg(null);
     try {
-      const saved = await api<Settings>('/settings', { method: 'PUT', body: s });
+      const saved = withDefaults(await api<Settings>('/settings', { method: 'PUT', body: { ...s, owner_numbers: numbersOf(ownerText) } }));
       setS(saved);
+      setOwnerText(saved.owner_numbers.join('\n'));
       setMsg({ ok: true, text: 'Pengaturan disimpan.' });
     } catch (err) {
       setMsg({ ok: false, text: errorMessage(err) });
@@ -105,6 +125,41 @@ function SettingsForm({ initial }: { initial: Settings }) {
         Pesan yang dikirim beruntun dibaca jadi satu draft. Makin pendek, draft makin cepat muncul, tapi chat yang
         diketik pelan bisa kepecah jadi dua draft.
       </p>
+
+      <h2 style={{ marginTop: 8 }}>Klien bulanan dan invoice</h2>
+      <label className="field">
+        <span>
+          Nomor WA Sonia <span className="hint">(satu nomor per baris, format 62...)</span>
+        </span>
+        <textarea
+          rows={2}
+          value={ownerText}
+          onChange={(e) => setOwnerText(e.target.value)}
+          placeholder="62812..."
+        />
+      </label>
+      <p className="small muted">
+        Pesan dari nomor ini ke nomor bisnis dibaca jadi catatan klien bulanan, bukan order pelanggan. Invoice juga
+        dikirim ke nomor ini.
+      </p>
+      <label className="field">
+        <span>
+          Nama usaha <span className="hint">(muncul di kepala invoice)</span>
+        </span>
+        <input value={s.business_name} onChange={(e) => setS({ ...s, business_name: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>
+          Info pembayaran <span className="hint">(bank, nomor rekening, atas nama)</span>
+        </span>
+        <textarea rows={3} value={s.invoice_bank} onChange={(e) => setS({ ...s, invoice_bank: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>
+          Catatan kaki invoice <span className="hint">(opsional)</span>
+        </span>
+        <textarea rows={2} value={s.invoice_footer} onChange={(e) => setS({ ...s, invoice_footer: e.target.value })} />
+      </label>
 
       {msg && (
         <p className={msg.ok ? 'ok-note' : 'form-error'} role={msg.ok ? 'status' : 'alert'}>

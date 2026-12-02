@@ -1,4 +1,4 @@
-export type NavIconName = 'today' | 'calendar' | 'inbox' | 'customers' | 'settings';
+export type NavIconName = 'today' | 'calendar' | 'inbox' | 'customers' | 'clients' | 'settings';
 
 // Drawn for this app on a 24px grid; the active tab gets a soft fill so state does not rely on color alone.
 export function NavIcon({ name, active }: { name: NavIconName; active: boolean }) {
@@ -30,6 +30,16 @@ export function NavIcon({ name, active }: { name: NavIconName; active: boolean }
         <>
           <circle cx="12" cy="8.5" r="3.8" fill={fill} fillOpacity="0.2" />
           <path d="M4.5 20.2c.9-3.7 3.9-5.7 7.5-5.7s6.6 2 7.5 5.7" />
+        </>
+      )}
+      {name === 'clients' && (
+        // A bill page with a repeat loop: the same client, billed again every period.
+        <>
+          <path d="M10.5 20.5H7A2.5 2.5 0 0 1 4.5 18V6A2.5 2.5 0 0 1 7 3.5h6A2.5 2.5 0 0 1 15.5 6v4" />
+          <path d="M8 8h4.5M8 11.5h3" />
+          <circle cx="16.5" cy="16.5" r="4" fill={fill} fillOpacity="0.2" stroke="none" />
+          <path d="M20.5 16.5a4 4 0 1 1-1.17-2.83" />
+          <path d="M19.6 11.2v2.7h-2.7" />
         </>
       )}
       {name === 'settings' && (

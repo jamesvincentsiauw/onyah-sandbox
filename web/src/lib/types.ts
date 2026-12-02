@@ -21,6 +21,63 @@ export type Settings = {
   expiry_warning_days: number;
   quiet_minutes: number;
   end_of_day_note: string;
+  // Monthly clients and invoices. Messages from owner_numbers become client notes, not orders.
+  owner_numbers: string[];
+  business_name: string;
+  invoice_bank: string;
+  invoice_footer: string;
+};
+
+// Klien bulanan (monthly clients), separate from customers, jobs and the order Inbox.
+
+export type RateKind = 'base' | 'addon' | 'daily';
+
+export type Rate = { code: string; label: string; kind: RateKind; amount: number; sort: number; active: boolean };
+
+export type PriceLine = { code: string; label: string; amount: number };
+
+export type Period = { start: string; end: string };
+
+export type MonthlyClient = { id: string; name: string; invoice_day: number; notes: string; created_at: string };
+
+export type ClientSummary = MonthlyClient & { period: Period; total: number; entries: number };
+
+export type ClientEntry = {
+  id: string; entry_date: string; base_code: string; addon_codes: string[]; description: string;
+  amount: number; lines: PriceLine[]; note_id: string | null; created_at: string;
+};
+
+export type DailyCharge = { date: string; code: string; label: string; amount: number; note_id: string | null };
+
+export type ClientInvoice = {
+  id: string; number: string; period_start: string; period_end: string; total: number;
+  created_at: string; sent_at: string | null;
+};
+
+export type ClientDetail = {
+  client: MonthlyClient; rates: Rate[]; period: Period;
+  entries: ClientEntry[]; daily_charges: DailyCharge[]; total: number;
+  invoice: ClientInvoice | null;
+};
+
+export type ProposedEntry = {
+  entry_date: string; base_code: string; addon_codes: string[]; description: string;
+  amount: number; lines: PriceLine[]; error?: string;
+};
+
+export type ProposedDaily = { date: string; code: string; label: string; amount: number; error?: string };
+
+export type ClientNote = {
+  id: string; client_id: string | null; client_name: string | null; source: 'whatsapp' | 'paste';
+  text: string; status: 'pending' | 'confirmed' | 'dismissed'; summary: string;
+  proposed: { entries: ProposedEntry[]; daily_charges: ProposedDaily[]; total: number; unclear: string | null };
+  created_at: string; decided_at: string | null;
+};
+
+export type NoteConfirmResult = {
+  note: ClientNote;
+  result: { entries: number; daily_charges: number; total: number; period_total: number; period: Period; client_name: string };
+  already_confirmed: boolean;
 };
 
 export type Customer = {

@@ -14,6 +14,9 @@ import { Customers } from './pages/Customers';
 import { CustomerPage } from './pages/CustomerPage';
 import { JobPage } from './pages/JobPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { Clients } from './pages/Clients';
+import { ClientPage } from './pages/ClientPage';
+import { ClientNotePage } from './pages/ClientNotePage';
 
 // Pending draft count for the Inbox tab. Refreshed on every route change and whenever a page
 // reports that drafts changed. A failed fetch keeps the last known count instead of flashing 0.
@@ -45,6 +48,7 @@ const NAV: { to: string; label: string; end: boolean; icon: NavIconName }[] = [
   { to: '/kalender', label: 'Kalender', end: false, icon: 'calendar' },
   { to: '/inbox', label: 'Inbox', end: false, icon: 'inbox' },
   { to: '/pelanggan', label: 'Pelanggan', end: false, icon: 'customers' },
+  { to: '/klien', label: 'Klien bulanan', end: false, icon: 'clients' },
   { to: '/atur', label: 'Atur', end: false, icon: 'settings' },
 ];
 
@@ -121,6 +125,9 @@ export function App() {
           <Route path="/pelanggan" element={<Customers />} />
           <Route path="/pelanggan/:id" element={<CustomerPage />} />
           <Route path="/pelanggan/:cid/video/:jid" element={<JobPage />} />
+          <Route path="/klien" element={<Clients />} />
+          <Route path="/klien/:id" element={<ClientPage />} />
+          <Route path="/klien/catatan/:id" element={<ClientNotePage />} />
           <Route path="/atur" element={<SettingsPage />} />
           <Route
             path="*"
