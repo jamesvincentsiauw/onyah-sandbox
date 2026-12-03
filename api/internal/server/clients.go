@@ -674,6 +674,9 @@ func (s *Server) listNotes(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = "pending"
 	}
+	if status == "pending" {
+		s.sweepOwner(r.Context())
+	}
 	ns, err := s.notes(r.Context(), s.DB, `WHERE n.status = $1 ORDER BY n.created_at DESC LIMIT 100`, status)
 	if err != nil {
 		s.fail(w, r, err)

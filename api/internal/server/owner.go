@@ -15,7 +15,7 @@ import (
 
 // ownerSettle is how long to wait after Sonia's last forwarded message before reading the batch,
 // so forwarding five messages at once gives one note and one reply.
-const ownerSettle = 6 * time.Second
+const ownerSettle = 3 * time.Second
 
 // handleOwner reacts to Sonia's own messages: button taps act on a note, anything else becomes
 // a note for a monthly client once she stops forwarding.
@@ -47,9 +47,14 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 		s.startMenu(ctx, notes[0].Number, id)
 		return
 	}
-	number := notes[0].Number
 	time.Sleep(ownerSettle)
+	s.readOwnerBatch(ctx, notes[0].Number, true, time.Hour)
+}
 
+// readOwnerBatch turns Sonia's messages that are not in a note yet into one note and sends her
+// the summary with buttons. settle skips the run when a newer message just arrived, because that
+// message's own webhook will read the batch.
+func (s *Server) readOwnerBatch(ctx context.Context, number string, settle bool, within time.Duration) bool {
 	var note ClientNote
 	created := false
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
@@ -57,18 +62,20 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('owner-notes:' || $1))`, number); err != nil {
 			return err
 		}
-		var newer bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wa_messages WHERE wa_number = $1 AND direction = 'in'
-			AND client_note_id IS NULL AND kind <> 'interactive' AND created_at > now() - $2::interval)`,
-			number, fmt.Sprintf("%d milliseconds", (ownerSettle/2).Milliseconds())).Scan(&newer); err != nil {
-			return err
-		}
-		if newer {
-			// Another message arrived while we waited; its webhook will read the whole batch.
-			return nil
+		if settle {
+			var newer bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wa_messages WHERE wa_number = $1 AND direction = 'in'
+				AND client_note_id IS NULL AND kind <> 'interactive' AND created_at > now() - $2::interval)`,
+				number, fmt.Sprintf("%d milliseconds", (ownerSettle/2).Milliseconds())).Scan(&newer); err != nil {
+				return err
+			}
+			if newer {
+				return nil
+			}
 		}
 		rows, err := tx.Query(ctx, `SELECT id, body, kind, sent_at FROM wa_messages WHERE wa_number = $1 AND direction = 'in'
-			AND client_note_id IS NULL AND kind <> 'interactive' AND sent_at > now() - interval '1 hour' ORDER BY sent_at FOR UPDATE`, number)
+			AND client_note_id IS NULL AND kind <> 'interactive' AND sent_at > now() - $2::interval ORDER BY sent_at FOR UPDATE`,
+			number, fmt.Sprintf("%d seconds", int(within.Seconds())))
 		if err != nil {
 			return err
 		}
@@ -104,10 +111,10 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 	if err != nil {
 		s.Log.Error("owner note", "err", err)
 		s.reply(ctx, number, "Catatan tadi gagal dibaca. Coba forward lagi sebentar lagi, atau tempel di menu Klien bulanan.")
-		return
+		return false
 	}
 	if !created {
-		return
+		return false
 	}
 	body := noteMessage(note) + "\n\nCatat sekarang?"
 	if _, err := s.Send.SendButtons(ctx, number, body, []whatsapp.Button{
@@ -117,6 +124,42 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 	}); err != nil {
 		s.Log.Error("owner reply", "err", err)
 	}
+	return true
+}
+
+// ownerSweepAge is how old an unread owner message must be before the sweep picks it up, so a
+// webhook still settling is never raced.
+const ownerSweepAge = time.Minute
+
+// sweepOwner reads Sonia's messages that a webhook stored but never turned into a note, for
+// example when a run was cut short. It looks back two hours only, so old messages never surprise her.
+func (s *Server) sweepOwner(ctx context.Context) int {
+	if s.Send == nil {
+		return 0
+	}
+	st, err := s.settings(ctx, s.DB)
+	if err != nil || len(st.OwnerNumbers) == 0 {
+		return 0
+	}
+	rows, err := s.DB.Query(ctx, `SELECT wa_number FROM wa_messages WHERE wa_number = ANY($1) AND direction = 'in'
+		AND client_note_id IS NULL AND kind <> 'interactive' AND sent_at > now() - interval '2 hours'
+		GROUP BY wa_number HAVING max(created_at) < now() - $2::interval`,
+		st.OwnerNumbers, fmt.Sprintf("%d seconds", int(ownerSweepAge.Seconds())))
+	if err != nil {
+		s.Log.Error("owner sweep", "err", err)
+		return 0
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, num := range numbers {
+		if s.readOwnerBatch(ctx, num, false, 2*time.Hour) {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) handleOwnerButton(ctx context.Context, m whatsapp.Message) {

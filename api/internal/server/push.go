@@ -125,6 +125,7 @@ func (s *Server) cronDaily(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	s.sweepOwner(ctx)
 	processed, err := s.processQuiet(ctx, 50)
 	if err != nil {
 		s.Log.Error("cron process", "err", err)

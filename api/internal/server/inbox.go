@@ -54,10 +54,7 @@ func (s *Server) webhookReceive(w http.ResponseWriter, r *http.Request) {
 	}
 	var owner []whatsapp.Message
 	for _, m := range msgs {
-		if st.IsOwner(m.Number) {
-			owner = append(owner, m)
-		}
-		_, err := s.DB.Exec(ctx, `INSERT INTO wa_messages (wamid, wa_number, contact_name, direction, kind, body,
+		tag, err := s.DB.Exec(ctx, `INSERT INTO wa_messages (wamid, wa_number, contact_name, direction, kind, body,
 			wa_media_id, media_mime, sent_at, raw) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (wamid) DO NOTHING`,
 			m.WAMID, m.Number, m.ContactName, m.Direction, m.Kind, m.Body, emptyNil(&m.MediaID), emptyNil(&m.MediaMime), m.SentAt, m.Raw)
@@ -66,21 +63,19 @@ func (s *Server) webhookReceive(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		// A redelivered message is already stored and was handled the first time.
+		if st.IsOwner(m.Number) && tag.RowsAffected() == 1 {
+			owner = append(owner, m)
+		}
 	}
-	if len(owner) == 0 || s.Send == nil {
-		w.WriteHeader(http.StatusOK)
-		return
+	if len(owner) > 0 && s.Send != nil {
+		// Vercel can freeze the function once the response is sent, so Sonia's note is read and
+		// answered before replying to Meta. A slow reply only makes Meta redeliver, which is a no-op.
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		s.handleOwner(work, owner)
 	}
-	// Answer Meta first, then read Sonia's note and reply on WhatsApp; the work keeps running
-	// after the response is flushed.
-	w.Header().Set("Content-Length", "0")
 	w.WriteHeader(http.StatusOK)
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
-	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
-	defer cancel()
-	s.handleOwner(bg, owner)
 }
 
 // processQuiet classifies chats that went quiet. Each number is handled in its own transaction with
