@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { addonLabel, serviceLabel, waDigits } from '../lib/format';
+import { addonLabel, rupiah, serviceLabel, waDigits, waDisplay } from '../lib/format';
 import { currentSubscription, enablePush, pushSupport } from '../lib/push';
 import type { Prices, Settings } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
@@ -11,13 +12,13 @@ const PRICE_FIELDS: { key: keyof Prices; label: string }[] = [
   { key: 'single', label: serviceLabel.single },
   { key: 'pkg10', label: serviceLabel.pkg10 },
   { key: 'pkg20', label: serviceLabel.pkg20 },
-  { key: 'regular', label: `Add-on ${addonLabel.regular}` },
-  { key: 'next_day', label: `Add-on ${addonLabel.next_day}` },
-  { key: 'same_day', label: `Add-on ${addonLabel.same_day}` },
-  { key: 'instant', label: `Add-on ${addonLabel.instant}` },
+  { key: 'regular', label: addonLabel.regular },
+  { key: 'next_day', label: addonLabel.next_day },
+  { key: 'same_day', label: addonLabel.same_day },
+  { key: 'instant', label: addonLabel.instant },
 ];
 
-// Older API responses may lack the monthly-client fields; fill them so the form stays controlled.
+// Older API responses may lack the monthly-client fields; fill them so the forms stay controlled.
 function withDefaults(x: Settings): Settings {
   return {
     ...x,
@@ -34,142 +35,332 @@ const numbersOf = (text: string) =>
     .map((l) => waDigits(l))
     .filter(Boolean);
 
-function SettingsForm({ initial }: { initial: Settings }) {
-  const [s, setS] = useState<Settings>(() => withDefaults(initial));
-  // Kept as typed so a half-written line is not reformatted under the cursor; parsed on save.
-  const [ownerText, setOwnerText] = useState(() => withDefaults(initial).owner_numbers.join('\n'));
-  const [pending, setPending] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+type SectionKey = 'harga' | 'deadline' | 'chat' | 'nomor' | 'invoice' | 'notifikasi' | 'password';
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setPending(true);
-    setMsg(null);
+const TITLES: Record<SectionKey, string> = {
+  harga: 'Harga paket dan add-on',
+  deadline: 'Aturan deadline',
+  chat: 'Chat WhatsApp',
+  nomor: 'Nomor WA Sonia',
+  invoice: 'Invoice klien bulanan',
+  notifikasi: 'Notifikasi rekap harian',
+  password: 'Ganti password',
+};
+
+// One line under each row: the current value, so Sonia sees what is set without opening it.
+function summaries(s: Settings, pushOn: boolean | null): Record<SectionKey, { text: string; missing?: boolean }> {
+  const priced = Object.values(s.prices).some((v) => v > 0);
+  return {
+    harga: priced
+      ? { text: `Paket 10 ${rupiah(s.prices.pkg10)}, Instant +${rupiah(s.prices.instant)}` }
+      : { text: 'Belum diisi, semua masih Rp0', missing: true },
+    deadline: { text: `Instant ${s.instant_hours} jam, Same day sampai ${s.same_day_cutoff}` },
+    chat: { text: `Dibaca setelah sepi ${s.quiet_minutes} menit` },
+    nomor: s.owner_numbers.length
+      ? { text: s.owner_numbers.map(waDisplay).join(', ') }
+      : { text: 'Belum diisi', missing: true },
+    invoice: s.business_name && s.invoice_bank
+      ? { text: s.business_name }
+      : { text: 'Nama usaha atau rekening belum diisi', missing: true },
+    notifikasi: { text: pushOn === null ? 'Ngecek...' : pushOn ? 'Nyala di perangkat ini' : 'Mati di perangkat ini' },
+    password: { text: 'Ubah password login kamu' },
+  };
+}
+
+const GROUPS: { title: string; keys: SectionKey[] }[] = [
+  { title: 'Order dan deadline', keys: ['harga', 'deadline', 'chat'] },
+  { title: 'Klien bulanan', keys: ['nomor', 'invoice'] },
+  { title: 'Perangkat dan akun', keys: ['notifikasi', 'password'] },
+];
+
+export function SettingsPage() {
+  const { user, setUser } = useAuth();
+  const settings = useLoad(() => api<Settings>('/settings'), []);
+  const [pushOn, setPushOn] = useState<boolean | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  useEffect(() => {
+    currentSubscription().then((sub) => setPushOn(!!sub)).catch(() => setPushOn(false));
+  }, []);
+
+  async function logout() {
+    setLoggingOut(true);
     try {
-      const saved = withDefaults(await api<Settings>('/settings', { method: 'PUT', body: { ...s, owner_numbers: numbersOf(ownerText) } }));
-      setS(saved);
-      setOwnerText(saved.owner_numbers.join('\n'));
-      setMsg({ ok: true, text: 'Pengaturan disimpan.' });
-    } catch (err) {
-      setMsg({ ok: false, text: errorMessage(err) });
+      await api('/auth/logout', { method: 'POST' });
+    } catch {
+      // Logging out locally is still right even if the request failed.
+    }
+    setUser(null);
+  }
+
+  const sum = settings.data ? summaries(withDefaults(settings.data), pushOn) : null;
+
+  return (
+    <main className="page">
+      <div className="page-head">
+        <div>
+          <h1>Atur</h1>
+          <p className="sub">Masuk sebagai {user.name}</p>
+        </div>
+      </div>
+
+      {settings.error && <ErrorBox message={settings.error} onRetry={settings.reload} />}
+      {settings.loading && !settings.data && <Loading label="Ngambil pengaturan..." />}
+      {sum &&
+        GROUPS.map((g) => (
+          <section className="set-group" key={g.title} aria-labelledby={`grp-${g.keys[0]}`}>
+            <h2 id={`grp-${g.keys[0]}`} className="set-group-title">
+              {g.title}
+            </h2>
+            <ul className="set-list">
+              {g.keys.map((k) => (
+                <li key={k}>
+                  <Link to={`/atur/${k}`} className="set-row">
+                    <span className="set-row-text">
+                      <span className="set-row-title">{TITLES[k]}</span>
+                      <span className={sum[k].missing ? 'set-row-sum missing' : 'set-row-sum'}>{sum[k].text}</span>
+                    </span>
+                    <svg className="set-chev" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                      <path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+
+      <section className="set-group">
+        <ul className="set-list">
+          <li>
+            <button type="button" className="set-row set-row-danger" onClick={logout} disabled={loggingOut}>
+              <span className="set-row-title">{loggingOut ? 'Keluar...' : 'Keluar dari Onyah'}</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+    </main>
+  );
+}
+
+function SectionShell({ title, intro, children }: { title: string; intro?: string; children: ReactNode }) {
+  return (
+    <main className="page">
+      <Link to="/atur" className="back">
+        Semua pengaturan
+      </Link>
+      <div className="page-head">
+        <div>
+          <h1>{title}</h1>
+          {intro && <p className="sub">{intro}</p>}
+        </div>
+      </div>
+      {children}
+    </main>
+  );
+}
+
+// A section form saves only its own fields: the API keeps every field the body leaves out.
+function useSectionSave() {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  async function save(body: Partial<Settings>, after?: (s: Settings) => void) {
+    setPending(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const s = withDefaults(await api<Settings>('/settings', { method: 'PUT', body }));
+      after?.(s);
+      setSaved(true);
+    } catch (e) {
+      setError(errorMessage(e));
     } finally {
       setPending(false);
     }
   }
+  const touch = () => {
+    setSaved(false);
+    setError(null);
+  };
+  return { pending, error, saved, save, touch };
+}
 
-  const setPrice = (k: keyof Prices, v: string) =>
-    setS((cur) => ({ ...cur, prices: { ...cur.prices, [k]: v === '' ? 0 : Math.round(Number(v)) } }));
-
+function SaveBar({ pending, error, saved }: { pending: boolean; error: string | null; saved: boolean }) {
   return (
-    <form className="form card" onSubmit={submit}>
-      <h2>Harga</h2>
-      <div className="field-row">
-        {PRICE_FIELDS.map((f) => (
-          <label className="field" key={f.key}>
-            <span>{f.label}</span>
-            <input type="number" inputMode="numeric" min={0} value={s.prices[f.key]} onChange={(e) => setPrice(f.key, e.target.value)} />
-          </label>
-        ))}
-      </div>
-
-      <h2 style={{ marginTop: 8 }}>Aturan deadline</h2>
-      <div className="field-row">
-        <label className="field">
-          <span>Instant (jam setelah raw masuk)</span>
-          <input
-            type="number"
-            inputMode="numeric"
-            min={1}
-            max={24}
-            value={s.instant_hours}
-            onChange={(e) => setS({ ...s, instant_hours: Number(e.target.value) })}
-          />
-        </label>
-        <label className="field">
-          <span>Batas raw buat Same day</span>
-          <input type="time" value={s.same_day_cutoff} onChange={(e) => setS({ ...s, same_day_cutoff: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>Ingatkan paket habis (hari sebelumnya)</span>
-          <input
-            type="number"
-            inputMode="numeric"
-            min={0}
-            max={30}
-            value={s.expiry_warning_days}
-            onChange={(e) => setS({ ...s, expiry_warning_days: Number(e.target.value) })}
-          />
-        </label>
-        <label className="field">
-          <span>
-            Jam selesai kerja <span className="hint">(catatan aja)</span>
-          </span>
-          <input type="time" value={s.end_of_day_note} onChange={(e) => setS({ ...s, end_of_day_note: e.target.value })} />
-        </label>
-      </div>
-      <p className="small muted">Reguler dihitung 3 hari kerja. Next day dan Same day juga lewati Sabtu dan Minggu.</p>
-
-      <h2 style={{ marginTop: 8 }}>Chat WhatsApp</h2>
-      <label className="field">
-        <span>Tunggu chat sepi sebelum dibaca (menit)</span>
-        <input
-          type="number"
-          inputMode="numeric"
-          min={0}
-          max={60}
-          value={s.quiet_minutes}
-          onChange={(e) => setS({ ...s, quiet_minutes: Number(e.target.value) })}
-        />
-      </label>
-      <p className="small muted">
-        Pesan yang dikirim beruntun dibaca jadi satu draft. Makin pendek, draft makin cepat muncul, tapi chat yang
-        diketik pelan bisa kepecah jadi dua draft.
-      </p>
-
-      <h2 style={{ marginTop: 8 }}>Klien bulanan dan invoice</h2>
-      <label className="field">
-        <span>
-          Nomor WA Sonia <span className="hint">(satu nomor per baris, format 62...)</span>
-        </span>
-        <textarea
-          rows={2}
-          value={ownerText}
-          onChange={(e) => setOwnerText(e.target.value)}
-          placeholder="62812..."
-        />
-      </label>
-      <p className="small muted">
-        Pesan dari nomor ini ke nomor bisnis dibaca jadi catatan klien bulanan, bukan order pelanggan. Invoice juga
-        dikirim ke nomor ini.
-      </p>
-      <label className="field">
-        <span>
-          Nama usaha <span className="hint">(muncul di kepala invoice)</span>
-        </span>
-        <input value={s.business_name} onChange={(e) => setS({ ...s, business_name: e.target.value })} />
-      </label>
-      <label className="field">
-        <span>
-          Info pembayaran <span className="hint">(bank, nomor rekening, atas nama)</span>
-        </span>
-        <textarea rows={3} value={s.invoice_bank} onChange={(e) => setS({ ...s, invoice_bank: e.target.value })} />
-      </label>
-      <label className="field">
-        <span>
-          Catatan kaki invoice <span className="hint">(opsional)</span>
-        </span>
-        <textarea rows={2} value={s.invoice_footer} onChange={(e) => setS({ ...s, invoice_footer: e.target.value })} />
-      </label>
-
-      {msg && (
-        <p className={msg.ok ? 'ok-note' : 'form-error'} role={msg.ok ? 'status' : 'alert'}>
-          {msg.text}
+    <>
+      {error && (
+        <p className="notice danger" role="alert">
+          {error}
         </p>
       )}
-      <button type="submit" className="btn primary" disabled={pending}>
-        {pending ? 'Menyimpan...' : 'Simpan pengaturan'}
+      {saved && (
+        <p className="notice success" role="status">
+          Tersimpan.
+        </p>
+      )}
+      <button type="submit" className="btn primary block" disabled={pending}>
+        {pending ? 'Menyimpan...' : 'Simpan'}
       </button>
+    </>
+  );
+}
+
+function PricesForm({ initial }: { initial: Settings }) {
+  const [prices, setPrices] = useState<Prices>(initial.prices);
+  const st = useSectionSave();
+  const set = (k: keyof Prices, v: string) => {
+    st.touch();
+    setPrices((cur) => ({ ...cur, [k]: v === '' ? 0 : Math.round(Number(v)) }));
+  };
+  const row = (f: { key: keyof Prices; label: string }) => (
+    <label className="field" key={f.key}>
+      <span>{f.label}</span>
+      <input type="number" inputMode="numeric" min={0} value={prices[f.key] || ''} placeholder="0" onChange={(e) => set(f.key, e.target.value)} />
+    </label>
+  );
+  return (
+    <form className="card form-stack" onSubmit={(e: FormEvent) => { e.preventDefault(); st.save({ prices }, (s) => setPrices(s.prices)); }}>
+      <h2 className="set-sub">Paket</h2>
+      <div className="field-row">{PRICE_FIELDS.slice(0, 3).map(row)}</div>
+      <h2 className="set-sub">Add-on per video</h2>
+      <div className="field-row">{PRICE_FIELDS.slice(3).map(row)}</div>
+      <p className="small muted">Harga ini jadi isian awal pas catat paket atau video baru. Paket dan video yang udah tercatat gak berubah.</p>
+      <SaveBar {...st} />
     </form>
+  );
+}
+
+function DeadlineForm({ initial }: { initial: Settings }) {
+  const [v, setV] = useState({
+    instant_hours: initial.instant_hours,
+    same_day_cutoff: initial.same_day_cutoff,
+    expiry_warning_days: initial.expiry_warning_days,
+    end_of_day_note: initial.end_of_day_note,
+  });
+  const st = useSectionSave();
+  const set = (patch: Partial<typeof v>) => {
+    st.touch();
+    setV((cur) => ({ ...cur, ...patch }));
+  };
+  return (
+    <form className="card form-stack" onSubmit={(e: FormEvent) => { e.preventDefault(); st.save(v); }}>
+      <label className="field">
+        <span>Instant selesai berapa jam setelah raw masuk</span>
+        <input type="number" inputMode="numeric" min={1} max={24} value={v.instant_hours} onChange={(e) => set({ instant_hours: Number(e.target.value) })} />
+      </label>
+      <label className="field">
+        <span>Same day: raw paling telat masuk jam</span>
+        <input type="time" value={v.same_day_cutoff} onChange={(e) => set({ same_day_cutoff: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>Ingatkan paket mau habis, berapa hari sebelumnya</span>
+        <input type="number" inputMode="numeric" min={0} max={30} value={v.expiry_warning_days} onChange={(e) => set({ expiry_warning_days: Number(e.target.value) })} />
+      </label>
+      <label className="field">
+        <span>Jam selesai kerja (catatan aja)</span>
+        <input type="time" value={v.end_of_day_note} onChange={(e) => set({ end_of_day_note: e.target.value })} />
+      </label>
+      <p className="small muted">Reguler dihitung 3 hari kerja. Next day dan Same day juga lewati Sabtu dan Minggu.</p>
+      <SaveBar {...st} />
+    </form>
+  );
+}
+
+function ChatForm({ initial }: { initial: Settings }) {
+  const [quiet, setQuiet] = useState(initial.quiet_minutes);
+  const st = useSectionSave();
+  return (
+    <form className="card form-stack" onSubmit={(e: FormEvent) => { e.preventDefault(); st.save({ quiet_minutes: quiet }); }}>
+      <label className="field">
+        <span>Tunggu chat sepi sebelum dibaca (menit)</span>
+        <input type="number" inputMode="numeric" min={0} max={60} value={quiet} onChange={(e) => { st.touch(); setQuiet(Number(e.target.value)); }} />
+      </label>
+      <p className="small muted">
+        Pesan yang dikirim beruntun dibaca jadi satu draft. Makin pendek, draft makin cepat muncul, tapi chat yang diketik pelan bisa kepecah jadi dua draft.
+      </p>
+      <SaveBar {...st} />
+    </form>
+  );
+}
+
+function OwnerForm({ initial }: { initial: Settings }) {
+  // Kept as typed so a half-written line is not reformatted under the cursor; parsed on save.
+  const [text, setText] = useState(initial.owner_numbers.join('\n'));
+  const st = useSectionSave();
+  return (
+    <form className="card form-stack" onSubmit={(e: FormEvent) => { e.preventDefault(); st.save({ owner_numbers: numbersOf(text) }, (s) => setText(s.owner_numbers.join('\n'))); }}>
+      <label className="field">
+        <span>Nomor WA, satu per baris</span>
+        <textarea rows={3} value={text} placeholder="62812..." onChange={(e) => { st.touch(); setText(e.target.value); }} />
+      </label>
+      <p className="small muted">
+        Pesan dari nomor ini ke nomor bisnis dibaca jadi catatan klien bulanan, bukan order pelanggan. Invoice juga dikirim ke nomor ini. Awalan 0 otomatis jadi 62.
+      </p>
+      <SaveBar {...st} />
+    </form>
+  );
+}
+
+function InvoiceForm({ initial }: { initial: Settings }) {
+  const [v, setV] = useState({ business_name: initial.business_name, invoice_bank: initial.invoice_bank, invoice_footer: initial.invoice_footer });
+  const st = useSectionSave();
+  const set = (patch: Partial<typeof v>) => {
+    st.touch();
+    setV((cur) => ({ ...cur, ...patch }));
+  };
+  return (
+    <form className="card form-stack" onSubmit={(e: FormEvent) => { e.preventDefault(); st.save(v); }}>
+      <label className="field">
+        <span>Nama usaha, buat kop invoice</span>
+        <input value={v.business_name} onChange={(e) => set({ business_name: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>Info pembayaran: bank, nomor rekening, atas nama</span>
+        <textarea rows={3} value={v.invoice_bank} onChange={(e) => set({ invoice_bank: e.target.value })} />
+      </label>
+      <label className="field">
+        <span>Catatan kaki invoice (opsional)</span>
+        <textarea rows={2} value={v.invoice_footer} placeholder="Misalnya batas waktu pembayaran" onChange={(e) => set({ invoice_footer: e.target.value })} />
+      </label>
+      <p className="small muted">Muncul di setiap PDF invoice klien bulanan.</p>
+      <SaveBar {...st} />
+    </form>
+  );
+}
+
+const INTROS: Partial<Record<SectionKey, string>> = {
+  harga: 'Isian awal buat paket dan add-on pelanggan biasa.',
+  deadline: 'Dipakai buat ngitung deadline otomatis setelah raw masuk.',
+  chat: 'Kapan chat pelanggan dibaca jadi draft.',
+  nomor: 'Nomor yang dianggap Sonia.',
+  invoice: 'Data yang muncul di PDF invoice.',
+};
+
+export function SettingsSection() {
+  const { section } = useParams();
+  const navigate = useNavigate();
+  const key = section as SectionKey;
+  const settings = useLoad(() => api<Settings>('/settings'), []);
+  useEffect(() => {
+    if (!(key in TITLES)) navigate('/atur', { replace: true });
+  }, [key, navigate]);
+  if (!(key in TITLES)) return null;
+
+  const needsSettings = key !== 'notifikasi' && key !== 'password';
+  const s = settings.data ? withDefaults(settings.data) : null;
+  return (
+    <SectionShell title={TITLES[key]} intro={INTROS[key]}>
+      {key === 'notifikasi' && <PushCard />}
+      {key === 'password' && <PasswordCard />}
+      {needsSettings && settings.error && <ErrorBox message={settings.error} onRetry={settings.reload} />}
+      {needsSettings && settings.loading && !s && <Loading label="Ngambil pengaturan..." />}
+      {needsSettings && s && key === 'harga' && <PricesForm initial={s} />}
+      {needsSettings && s && key === 'deadline' && <DeadlineForm initial={s} />}
+      {needsSettings && s && key === 'chat' && <ChatForm initial={s} />}
+      {needsSettings && s && key === 'nomor' && <OwnerForm initial={s} />}
+      {needsSettings && s && key === 'invoice' && <InvoiceForm initial={s} />}
+    </SectionShell>
   );
 }
 
@@ -216,7 +407,6 @@ function PushCard() {
 
   return (
     <section className="card">
-      <h2>Notifikasi rekap harian</h2>
       {!support.ok && support.reason === 'ios-not-installed' && (
         <p className="notice">
           Di iPhone, notifikasi cuma jalan kalau Onyah udah ditambah ke Home Screen. Buka halaman ini di Safari, tap
@@ -236,8 +426,7 @@ function PushCard() {
           </p>
           <div className="btn-row">
             {!on && (
-              // Not primary: "Simpan pengaturan" is this screen's one glowing button.
-              <button type="button" className="btn" onClick={enable} disabled={busy !== null}>
+              <button type="button" className="btn primary" onClick={enable} disabled={busy !== null}>
                 {busy === 'enable' ? 'Menyalakan...' : 'Nyalakan notifikasi'}
               </button>
             )}
@@ -297,7 +486,6 @@ function PasswordCard() {
 
   return (
     <section className="card">
-      <h2>Ganti password</h2>
       <form className="form-stack" onSubmit={submit} noValidate>
         <label className="field">
           <span>Password lama</span>
@@ -327,7 +515,7 @@ function PasswordCard() {
             Password berhasil diganti. Pakai password baru ini pas login berikutnya.
           </p>
         )}
-        <button type="submit" className="btn block" disabled={!ready}>
+        <button type="submit" className="btn primary block" disabled={!ready}>
           {pending ? 'Menyimpan...' : 'Ganti password'}
         </button>
       </form>
@@ -335,40 +523,3 @@ function PasswordCard() {
   );
 }
 
-export function SettingsPage() {
-  const { user, setUser } = useAuth();
-  const settings = useLoad(() => api<Settings>('/settings'), []);
-  const [loggingOut, setLoggingOut] = useState(false);
-
-  async function logout() {
-    setLoggingOut(true);
-    try {
-      await api('/auth/logout', { method: 'POST' });
-    } catch {
-      // Logging out locally is still right even if the request failed.
-    }
-    setUser(null);
-  }
-
-  return (
-    <main className="page">
-      <div className="page-head">
-        <div>
-          <h1>Atur</h1>
-          <p className="sub">Masuk sebagai {user.name}</p>
-        </div>
-        <button type="button" className="btn dark" onClick={logout} disabled={loggingOut}>
-          {loggingOut ? 'Keluar...' : 'Keluar'}
-        </button>
-      </div>
-
-      <PushCard />
-
-      {settings.error && <ErrorBox message={settings.error} onRetry={settings.reload} />}
-      {settings.loading && !settings.data && <Loading label="Ngambil pengaturan..." />}
-      {settings.data && <SettingsForm initial={settings.data} />}
-
-      <PasswordCard />
-    </main>
-  );
-}

@@ -13,7 +13,7 @@ import { Inbox } from './pages/Inbox';
 import { Customers } from './pages/Customers';
 import { CustomerPage } from './pages/CustomerPage';
 import { JobPage } from './pages/JobPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { SettingsPage, SettingsSection } from './pages/SettingsPage';
 import { Clients } from './pages/Clients';
 import { ClientPage } from './pages/ClientPage';
 import { ClientNotePage } from './pages/ClientNotePage';
@@ -129,6 +129,7 @@ export function App() {
           <Route path="/klien/:id" element={<ClientPage />} />
           <Route path="/klien/catatan/:id" element={<ClientNotePage />} />
           <Route path="/atur" element={<SettingsPage />} />
+          <Route path="/atur/:section" element={<SettingsSection />} />
           <Route
             path="*"
             element={
