@@ -243,8 +243,9 @@ returns the stored result instead of creating records twice.
 ## Klien bulanan (monthly clients)
 
 Separate from customers, jobs and the order Inbox. A monthly client (Niaghania) has a price list; Sonia logs
-videos and events as they happen and bills once a month on the client's `invoice_day` (23): the period runs
-from the day after the previous invoice day through the invoice day (24 Nov to 23 Dec).
+videos and events as they happen and bills once a month on the client's `invoice_day` (24): the period runs
+from the day after the previous invoice day through the invoice day (25 Nov to 24 Dec). Invoices are made
+and sent from the app; nothing sends them on a schedule.
 
 Messages from `settings.owner_numbers` (Sonia's own WhatsApp) never become customer drafts. The API reads
 them as notes about monthly clients, replies on WhatsApp with the items and total plus buttons Catat / Edit /
@@ -305,7 +306,7 @@ name), `invoice_footer`.
 | DELETE | `/api/clients/{id}/daily/{date}/{code}` | | `204` |
 | POST | `/api/clients/{id}/invoices` | `{period_end?}` | `ClientInvoice` (same number on repeat; total refreshed); `409 empty_period` |
 | GET | `/api/client-invoices/{id}/pdf` | | `application/pdf` |
-| POST | `/api/client-invoices/{id}/send` | | `{sent}`; `409 window_closed` when Sonia has not messaged the business number in 24 hours |
+| POST | `/api/client-invoices/{id}/send` | | `{sent}`; `409 window_closed` when Sonia has not messaged the business number in 24 hours and no invoice template is configured (`WHATSAPP_INVOICE_TEMPLATE`, off by default because Meta blocks templates without a payment method) |
 | GET | `/api/client-notes?status=pending` | | `ClientNote[]` newest first |
 | POST | `/api/client-notes/paste` | `{text}` + Idempotency-Key | `201 ClientNote` (runs the model) |
 | GET | `/api/client-notes/{id}` | | `ClientNote` |

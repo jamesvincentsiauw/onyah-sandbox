@@ -154,7 +154,7 @@ func (s *Server) sendInvoice(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, whatsapp.ErrWindowClosed) {
 			s.fail(w, r, apiErr(http.StatusConflict, "window_closed",
-				"WhatsApp belum bisa kirim ke nomor Sonia: template invoice belum disetujui Meta dan Sonia belum chat nomor bisnis dalam 24 jam terakhir. Kirim chat apa aja ke nomor bisnis, lalu coba lagi, atau pakai tombol Bagikan."))
+				"WhatsApp cuma bisa kirim PDF kalau Sonia chat nomor bisnis dalam 24 jam terakhir. Kirim chat apa aja ke nomor bisnis, lalu coba lagi, atau pakai tombol Bagikan."))
 			return
 		}
 		s.fail(w, r, err)
@@ -164,7 +164,7 @@ func (s *Server) sendInvoice(w http.ResponseWriter, r *http.Request) {
 }
 
 // deliverInvoice sends the PDF as a plain document inside the 24 hour window, and through the
-// approved template otherwise.
+// approved template otherwise when one is configured.
 func (s *Server) deliverInvoice(ctx context.Context, inv ClientInvoice, pdf []byte, name string, to []string) (int, error) {
 	caption := fmt.Sprintf("Invoice %s\nPeriode %s s.d. %s\nTotal %s", inv.Number, shortDate(inv.PeriodStart), shortDate(inv.PeriodEnd), rupiah(inv.Total))
 	period := fmt.Sprintf("%s s.d. %s", shortDate(inv.PeriodStart), shortDate(inv.PeriodEnd))
@@ -200,8 +200,8 @@ func (s *Server) deliverInvoice(ctx context.Context, inv ClientInvoice, pdf []by
 	return sent, nil
 }
 
-// cronInvoices runs daily: for each client whose invoice day is today, it makes the invoice for the
-// period ending today and sends it to Sonia once.
+// cronInvoices makes today's invoices and sends them to Sonia once. It is not scheduled in
+// vercel.json: invoices are made from the app, so this only runs when called with the cron secret.
 func (s *Server) cronInvoices(w http.ResponseWriter, r *http.Request) {
 	want := "Bearer " + s.Cfg.CronSecret
 	if s.Cfg.CronSecret == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {

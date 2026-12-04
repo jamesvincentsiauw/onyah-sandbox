@@ -24,6 +24,8 @@ type Config struct {
 	VAPIDPrivateKey string
 	VAPIDSubject    string
 	AppURL          string
+	// InvoiceTemplate is empty unless the WABA has a working payment method: Meta blocks
+	// business-initiated templates without one, so invoices then go only inside the 24 hour window.
 	InvoiceTemplate string
 	TemplateLang    string
 }

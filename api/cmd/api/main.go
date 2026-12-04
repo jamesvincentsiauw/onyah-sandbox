@@ -56,7 +56,7 @@ func main() {
 			VAPIDPrivateKey: os.Getenv("VAPID_PRIVATE_KEY"),
 			VAPIDSubject:    os.Getenv("VAPID_SUBJECT"),
 			AppURL:          appURL,
-			InvoiceTemplate: envOr("WHATSAPP_INVOICE_TEMPLATE", "onyah_invoice_bulanan"),
+			InvoiceTemplate: os.Getenv("WHATSAPP_INVOICE_TEMPLATE"),
 			TemplateLang:    envOr("WHATSAPP_TEMPLATE_LANG", "id"),
 		},
 		Now: time.Now,
