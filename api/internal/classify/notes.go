@@ -50,6 +50,7 @@ Rules:
 - SDE means same day edit: use the "sde" code even on weekends; the app converts it to the weekend price by date.
 - Dates are YYYY-MM-DD. Resolve "hari ini", "kemarin", weekday names and "tgl 5" against the current date given. If a note has no date, use the date the note was sent.
 - description: a few words from the note that identify the item (topic, location, title). Empty if none.
+- "Cut" in Sonia's notes is about who chose the scenes. "no cut", "gak perlu cut", "udah cut", "cut to cut" and "tinggal edit" mean the client already cut the footage and Sonia only edits it: use the item the client cut (for example "dipotong Niaghania"). "raw", "dari raw", "full", "pilih scene" and "Sonia yang potong" mean Sonia cuts from raw footage: use the full item.
 - If the note does not say which price item applies (for example "longform" without saying who cut it), pick nothing for that item and explain in unclear.
 - client_id: the client the notes are about, from the list. When only one client exists, use it.
 - summary: one short Indonesian sentence for Sonia listing what will be recorded.
