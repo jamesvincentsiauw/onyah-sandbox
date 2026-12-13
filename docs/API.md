@@ -248,8 +248,20 @@ from the day after the previous invoice day through the invoice day (25 Nov to 2
 and sent from the app; nothing sends them on a schedule.
 
 Messages from `settings.owner_numbers` (Sonia's own WhatsApp) never become customer drafts. The API reads
-them as notes about monthly clients, replies on WhatsApp with the items and total plus buttons Catat / Edit /
-Abaikan, and Edit links to `/klien/catatan/{noteId}` in the web app.
+them as a chat turn about monthly clients, with her open drafts (pending WhatsApp notes from the last 48 hours)
+and recorded items from the last 45 days as context, and does one of three things:
+
+- **Draft:** new work, a correction or answer to an open draft, or a change to recorded items. A corrected
+  draft becomes a new note; the old one is dismissed with `replaced_by` set, and its buttons answer that a
+  newer summary exists. The reply lists the items and total plus buttons Catat (or "Ya, ubah" for changes
+  only, "Simpan" for both) / Edit / Abaikan. Edit links to `/klien/catatan/{noteId}` in the web app.
+- **Question:** when an item or the target of a change is ambiguous, the draft is saved without buttons and
+  the bot asks one question; her answer revises that draft.
+- **Reply:** thanks, greetings or a question about totals get a short answer (or none) and no note; those
+  messages are marked `owner_done`.
+
+Nothing is written until she taps the first button. Confirming applies changes to recorded items and
+recomputes the total of any invoice whose period they touch.
 
 ### Shapes
 
@@ -282,7 +294,14 @@ type ClientNote = {
     entries: { entry_date: string; base_code: string; addon_codes: string[]; description: string;
                amount: number; lines: PriceLine[]; error?: string }[];
     daily_charges: { date: string; code: string; label: string; amount: number; error?: string }[];
-    total: number; unclear: string | null;
+    // From the WhatsApp chat only: edits or removals of items already recorded. old/old_amount describe the
+    // item when the draft was made.
+    changes: { op: "update" | "delete"; target: "entry" | "daily"; old: string; old_amount: number;
+               entry_date?: string; base_code?: string; addon_codes?: string[]; description?: string;
+               amount: number; lines?: PriceLine[]; error?: string }[];
+    total: number;   // new items only
+    delta: number;   // what the changes add to or take off the bill
+    unclear: string | null;  // also the question the WhatsApp chat asked
   };
   created_at: string; decided_at: string | null;
 };
@@ -310,8 +329,8 @@ name), `invoice_footer`.
 | GET | `/api/client-notes?status=pending` | | `ClientNote[]` newest first |
 | POST | `/api/client-notes/paste` | `{text}` + Idempotency-Key | `201 ClientNote` (runs the model) |
 | GET | `/api/client-notes/{id}` | | `ClientNote` |
-| PUT | `/api/client-notes/{id}` | `{client_id, entries, daily_charges}` (amounts are recomputed) | `ClientNote`; `409 note_not_pending` |
-| POST | `/api/client-notes/{id}/confirm` | + Idempotency-Key | `{note, result: {entries, daily_charges, total, period_total, period, client_name}, already_confirmed}` |
+| PUT | `/api/client-notes/{id}` | `{client_id, entries, daily_charges}` (amounts are recomputed; `changes` from the chat are kept) | `ClientNote`; `409 note_not_pending` |
+| POST | `/api/client-notes/{id}/confirm` | + Idempotency-Key | `{note, result: {entries, daily_charges, changed, removed, total, period_total, period, client_name, invoice_sent}, already_confirmed}`; `409 change_target_gone` when an item to change was deleted meanwhile |
 | POST | `/api/client-notes/{id}/dismiss` | | `ClientNote` |
 
 ### WhatsApp tap menu

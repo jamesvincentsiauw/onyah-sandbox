@@ -37,6 +37,9 @@ func main() {
 	if model == "" {
 		model = "claude-opus-5-5"
 	}
+	if v := os.Getenv("WHATSAPP_GRAPH_BASE"); v != "" {
+		whatsapp.GraphBase = v
+	}
 	waClient := &whatsapp.Client{Token: os.Getenv("WHATSAPP_ACCESS_TOKEN"), HTTP: &http.Client{Timeout: 30 * time.Second}}
 	appURL := os.Getenv("APP_URL")
 	if appURL == "" {

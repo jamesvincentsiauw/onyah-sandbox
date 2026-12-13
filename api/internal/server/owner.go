@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -51,12 +52,12 @@ func (s *Server) handleOwner(ctx context.Context, msgs []whatsapp.Message) {
 	s.readOwnerBatch(ctx, notes[0].Number, true, time.Hour)
 }
 
-// readOwnerBatch turns Sonia's messages that are not in a note yet into one note and sends her
-// the summary with buttons. settle skips the run when a newer message just arrived, because that
-// message's own webhook will read the batch.
+// readOwnerBatch reads Sonia's messages that are not handled yet as one chat turn: a new draft, a
+// corrected draft, a change to recorded items, or just a reply. settle skips the run when a newer
+// message just arrived, because that message's own webhook will read the batch.
 func (s *Server) readOwnerBatch(ctx context.Context, number string, settle bool, within time.Duration) bool {
-	var note ClientNote
-	created := false
+	var out ownerOutcome
+	read := false
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		// One reader per owner number at a time; a later webhook finds the messages already taken.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('owner-notes:' || $1))`, number); err != nil {
@@ -65,7 +66,7 @@ func (s *Server) readOwnerBatch(ctx context.Context, number string, settle bool,
 		if settle {
 			var newer bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wa_messages WHERE wa_number = $1 AND direction = 'in'
-				AND client_note_id IS NULL AND kind <> 'interactive' AND created_at > now() - $2::interval)`,
+				AND client_note_id IS NULL AND NOT owner_done AND kind <> 'interactive' AND created_at > now() - $2::interval)`,
 				number, fmt.Sprintf("%d milliseconds", (ownerSettle/2).Milliseconds())).Scan(&newer); err != nil {
 				return err
 			}
@@ -74,12 +75,12 @@ func (s *Server) readOwnerBatch(ctx context.Context, number string, settle bool,
 			}
 		}
 		rows, err := tx.Query(ctx, `SELECT id, body, kind, sent_at FROM wa_messages WHERE wa_number = $1 AND direction = 'in'
-			AND client_note_id IS NULL AND kind <> 'interactive' AND sent_at > now() - $2::interval ORDER BY sent_at FOR UPDATE`,
+			AND client_note_id IS NULL AND NOT owner_done AND kind <> 'interactive' AND sent_at > now() - $2::interval ORDER BY sent_at FOR UPDATE`,
 			number, fmt.Sprintf("%d seconds", int(within.Seconds())))
 		if err != nil {
 			return err
 		}
-		var ids []string
+		var ids, texts []string
 		var cm []classify.Msg
 		for rows.Next() {
 			var id, body, kind string
@@ -92,39 +93,57 @@ func (s *Server) readOwnerBatch(ctx context.Context, number string, settle bool,
 				body = "[" + kind + "]"
 			}
 			ids = append(ids, id)
+			texts = append(texts, strings.TrimSpace(body))
 			cm = append(cm, classify.Msg{Direction: "out", Text: body, SentAt: at})
 		}
 		rows.Close()
 		if len(ids) == 0 {
 			return nil
 		}
-		n, err := s.readNote(ctx, tx, "whatsapp", cm, ids)
+		sc, err := s.ownerScope(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE wa_messages SET client_note_id = $1 WHERE id = ANY($2)`, n.ID, ids); err != nil {
+		if len(sc.ctx.Clients) == 0 {
+			return apiErr(http.StatusConflict, "no_clients", "Belum ada klien bulanan")
+		}
+		turn, _, err := s.Classifier.ParseOwnerTurn(ctx, cm, sc.ctx, s.Now())
+		if err != nil {
 			return err
 		}
-		note, created = n, true
-		return nil
+		var refs []string
+		for _, c := range turn.Changes {
+			refs = append(refs, c.Op+" "+c.Ref)
+		}
+		s.Log.Info("owner turn", "action", turn.Action, "draft_ref", deref(turn.DraftRef), "entries", len(turn.Entries),
+			"daily", len(turn.DailyCharges), "changes", refs, "question", turn.Question != nil)
+		out, err = s.applyTurn(ctx, tx, sc, turn, texts, ids)
+		read = err == nil
+		return err
 	})
 	if err != nil {
-		s.Log.Error("owner note", "err", err)
-		s.reply(ctx, number, "Catatan tadi gagal dibaca. Coba forward lagi sebentar lagi, atau tempel di menu Klien bulanan.")
+		s.Log.Error("owner chat", "err", err)
+		s.reply(ctx, number, "Pesan tadi gagal kebaca. Coba kirim lagi sebentar lagi, atau tempel di menu Klien bulanan.")
 		return false
 	}
-	if !created {
+	switch {
+	case !read:
 		return false
+	case out.note != nil && out.question != "":
+		s.reply(ctx, number, out.question)
+	case out.note != nil:
+		ask, button := draftButtons(*out.note)
+		if _, err := s.Send.SendButtons(ctx, number, noteMessage(*out.note)+"\n\n"+ask, []whatsapp.Button{
+			{ID: "note:confirm:" + out.note.ID, Title: button},
+			{ID: "note:edit:" + out.note.ID, Title: "Edit"},
+			{ID: "note:dismiss:" + out.note.ID, Title: "Abaikan"},
+		}); err != nil {
+			s.Log.Error("owner reply", "err", err)
+		}
+	case out.reply != "":
+		s.reply(ctx, number, out.reply)
 	}
-	body := noteMessage(note) + "\n\nCatat sekarang?"
-	if _, err := s.Send.SendButtons(ctx, number, body, []whatsapp.Button{
-		{ID: "note:confirm:" + note.ID, Title: "Catat"},
-		{ID: "note:edit:" + note.ID, Title: "Edit"},
-		{ID: "note:dismiss:" + note.ID, Title: "Abaikan"},
-	}); err != nil {
-		s.Log.Error("owner reply", "err", err)
-	}
-	return true
+	return read
 }
 
 // ownerSweepAge is how old an unread owner message must be before the sweep picks it up, so a
@@ -142,7 +161,7 @@ func (s *Server) sweepOwner(ctx context.Context) int {
 		return 0
 	}
 	rows, err := s.DB.Query(ctx, `SELECT wa_number FROM wa_messages WHERE wa_number = ANY($1) AND direction = 'in'
-		AND client_note_id IS NULL AND kind <> 'interactive' AND sent_at > now() - interval '2 hours'
+		AND client_note_id IS NULL AND NOT owner_done AND kind <> 'interactive' AND sent_at > now() - interval '2 hours'
 		GROUP BY wa_number HAVING max(created_at) < now() - $2::interval`,
 		st.OwnerNumbers, fmt.Sprintf("%d seconds", int(ownerSweepAge.Seconds())))
 	if err != nil {
@@ -168,6 +187,11 @@ func (s *Server) handleOwnerButton(ctx context.Context, m whatsapp.Message) {
 		return
 	}
 	action, id := parts[1], parts[2]
+	var newer *string
+	if err := s.DB.QueryRow(ctx, `SELECT replaced_by FROM client_notes WHERE id = $1`, id).Scan(&newer); err == nil && newer != nil && action != "edit" {
+		s.reply(ctx, m.Number, "Ringkasan itu udah diganti sama yang lebih baru. Pakai tombol di pesan paling bawah ya.")
+		return
+	}
 	switch action {
 	case "confirm":
 		var res noteResult
@@ -187,8 +211,7 @@ func (s *Server) handleOwnerButton(ctx context.Context, m whatsapp.Message) {
 			s.Log.Error("owner confirm", "err", err)
 			s.reply(ctx, m.Number, "Gagal nyatet. Coba tap Catat lagi sebentar lagi.")
 		default:
-			s.reply(ctx, m.Number, fmt.Sprintf("Tercatat buat %s: %s. Total periode %s s.d. %s sekarang %s.",
-				res.ClientName, rupiah(res.Total), shortDate(res.Period.Start), shortDate(res.Period.End), rupiah(res.PeriodTotal)))
+			s.reply(ctx, m.Number, confirmText(res))
 		}
 	case "edit":
 		if _, err := s.Send.SendLink(ctx, m.Number, "Buka catatan ini di Onyah, ubah itemnya, lalu tap Catat di sana.", "Buka catatan", s.noteURL(id)); err != nil {
@@ -220,4 +243,24 @@ func (s *Server) reply(ctx context.Context, to, text string) {
 	if _, err := s.Send.SendText(ctx, to, text); err != nil {
 		s.Log.Error("owner reply", "err", err)
 	}
+}
+
+// confirmText tells Sonia what a confirmed draft did and where the period total stands.
+func confirmText(res noteResult) string {
+	var done []string
+	if n := res.Entries + res.Daily; n > 0 {
+		done = append(done, fmt.Sprintf("tercatat %d item, %s", n, rupiah(res.Total)))
+	}
+	if res.Changed > 0 {
+		done = append(done, fmt.Sprintf("%d item udah diubah", res.Changed))
+	}
+	if res.Removed > 0 {
+		done = append(done, fmt.Sprintf("%d item udah dihapus", res.Removed))
+	}
+	msg := fmt.Sprintf("Beres buat %s: %s. Total periode %s s.d. %s sekarang %s.", res.ClientName, strings.Join(done, ", "),
+		shortDate(res.Period.Start), shortDate(res.Period.End), rupiah(res.PeriodTotal))
+	if res.InvoiceSent {
+		msg += " Invoice periode itu udah pernah dikirim, jadi bikin dan kirim ulang dari app biar angkanya ikut berubah."
+	}
+	return msg
 }

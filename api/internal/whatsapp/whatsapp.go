@@ -17,7 +17,8 @@ import (
 	"time"
 )
 
-const graphBase = "https://graph.facebook.com"
+// GraphBase is the Graph API root; local tests point it at a fake server.
+var GraphBase = "https://graph.facebook.com"
 
 // maxImageBytes keeps screenshots in Postgres small; videos are never downloaded.
 const maxImageBytes = 5 << 20
@@ -236,7 +237,7 @@ func (c *Client) DownloadImage(ctx context.Context, mediaID string) ([]byte, str
 		MimeType string `json:"mime_type"`
 		FileSize int64  `json:"file_size"`
 	}
-	if err := c.getJSON(ctx, graphBase+"/"+mediaID, &meta); err != nil {
+	if err := c.getJSON(ctx, GraphBase+"/"+mediaID, &meta); err != nil {
 		return nil, "", err
 	}
 	if meta.FileSize > maxImageBytes {
@@ -300,7 +301,7 @@ var ErrWindowClosed = fmt.Errorf("whatsapp: 24 hour window closed")
 func (s *Sender) send(ctx context.Context, payload map[string]any) (string, error) {
 	payload["messaging_product"] = "whatsapp"
 	b, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphBase+"/"+s.PhoneNumberID+"/messages", bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, GraphBase+"/"+s.PhoneNumberID+"/messages", bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
@@ -433,7 +434,7 @@ func (s *Sender) upload(ctx context.Context, data []byte, mime, filename string)
 	}
 	part.Write(data)
 	w.Close()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphBase+"/"+s.PhoneNumberID+"/media", &buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, GraphBase+"/"+s.PhoneNumberID+"/media", &buf)
 	if err != nil {
 		return "", err
 	}

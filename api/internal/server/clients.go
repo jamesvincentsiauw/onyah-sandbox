@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -476,11 +475,37 @@ type ProposedDaily struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// ProposedChange edits or removes an item that is already recorded. Old and OldAmount describe the
+// item when the draft was made, so Sonia sees what changes.
+type ProposedChange struct {
+	Op          string             `json:"op"`     // update or delete
+	Target      string             `json:"target"` // entry or daily
+	EntryID     string             `json:"entry_id,omitempty"`
+	ChargeDate  string             `json:"charge_date,omitempty"`
+	ChargeCode  string             `json:"charge_code,omitempty"`
+	Old         string             `json:"old"`
+	OldAmount   int64              `json:"old_amount"`
+	EntryDate   string             `json:"entry_date,omitempty"`
+	BaseCode    string             `json:"base_code,omitempty"`
+	AddonCodes  []string           `json:"addon_codes,omitempty"`
+	Description string             `json:"description,omitempty"`
+	Amount      int64              `json:"amount"`
+	Lines       []domain.PriceLine `json:"lines,omitempty"`
+	Error       string             `json:"error,omitempty"`
+}
+
 type Proposal struct {
-	Entries      []ProposedEntry `json:"entries"`
-	DailyCharges []ProposedDaily `json:"daily_charges"`
-	Total        int64           `json:"total"`
-	Unclear      *string         `json:"unclear"`
+	Entries      []ProposedEntry  `json:"entries"`
+	DailyCharges []ProposedDaily  `json:"daily_charges"`
+	Changes      []ProposedChange `json:"changes"`
+	Total        int64            `json:"total"`
+	// Delta is how much the changes move the bill: new amounts minus old ones.
+	Delta   int64   `json:"delta"`
+	Unclear *string `json:"unclear"`
+}
+
+func (p *Proposal) empty() bool {
+	return len(p.Entries) == 0 && len(p.DailyCharges) == 0 && len(p.Changes) == 0
 }
 
 type ClientNote struct {
@@ -537,6 +562,28 @@ func price(p *Proposal, rates map[string]domain.Rate) {
 		seen[key] = true
 		p.Total += d.Amount
 	}
+	p.Delta = 0
+	for i := range p.Changes {
+		c := &p.Changes[i]
+		c.Error = ""
+		c.Amount, c.Lines = 0, nil
+		if c.Op == "delete" {
+			p.Delta -= c.OldAmount
+			continue
+		}
+		d, err := time.ParseInLocation(dateFmt, c.EntryDate, domain.Jakarta)
+		if err != nil {
+			c.Error = "Tanggal tidak valid"
+			continue
+		}
+		amt, lines, addons, err := domain.PriceEntry(d, c.BaseCode, c.AddonCodes, rates)
+		if err != nil {
+			c.Error = err.Error()
+			continue
+		}
+		c.Amount, c.Lines, c.AddonCodes = amt, lines, addons
+		p.Delta += amt - c.OldAmount
+	}
 }
 
 func (s *Server) notes(ctx context.Context, q querier, where string, args ...any) ([]ClientNote, error) {
@@ -559,6 +606,9 @@ func (s *Server) notes(ctx context.Context, q querier, where string, args ...any
 		}
 		if n.Proposed.DailyCharges == nil {
 			n.Proposed.DailyCharges = []ProposedDaily{}
+		}
+		if n.Proposed.Changes == nil {
+			n.Proposed.Changes = []ProposedChange{}
 		}
 		out = append(out, n)
 	}
@@ -625,28 +675,12 @@ func (s *Server) readNote(ctx context.Context, tx pgx.Tx, source string, msgs []
 	} else if len(clients) == 1 {
 		clientID = clients[0].ID
 	}
-	var p Proposal
-	p.Unclear = res.Unclear
-	for _, e := range res.Entries {
-		n := e.Quantity
-		if n < 1 {
-			n = 1
-		}
-		if n > 50 {
-			n = 50
-		}
-		for i := 0; i < n; i++ {
-			p.Entries = append(p.Entries, ProposedEntry{EntryDate: e.Date, BaseCode: e.BaseCode, AddonCodes: e.AddonCodes, Description: e.Description})
-		}
-	}
+	p := Proposal{Entries: expandEntries(res.Entries), Changes: []ProposedChange{}, Unclear: res.Unclear}
 	for _, d := range res.DailyCharges {
 		p.DailyCharges = append(p.DailyCharges, ProposedDaily{Date: d.Date, Code: d.Code})
 	}
 	if clientID != "" {
 		price(&p, maps[clientID])
-	}
-	if p.Entries == nil {
-		p.Entries = []ProposedEntry{}
 	}
 	if p.DailyCharges == nil {
 		p.DailyCharges = []ProposedDaily{}
@@ -743,7 +777,7 @@ func (s *Server) putNote(w http.ResponseWriter, r *http.Request) {
 		var pb []byte
 		tx.QueryRow(ctx, `SELECT proposed FROM client_notes WHERE id = $1`, id).Scan(&pb)
 		json.Unmarshal(pb, &prev)
-		p := Proposal{Entries: in.Entries, DailyCharges: in.DailyCharges, Unclear: prev.Unclear}
+		p := Proposal{Entries: in.Entries, DailyCharges: in.DailyCharges, Changes: prev.Changes, Unclear: prev.Unclear}
 		if p.Entries == nil {
 			p.Entries = []ProposedEntry{}
 		}
@@ -770,10 +804,14 @@ func (s *Server) putNote(w http.ResponseWriter, r *http.Request) {
 type noteResult struct {
 	Entries     int    `json:"entries"`
 	Daily       int    `json:"daily_charges"`
+	Changed     int    `json:"changed"`
+	Removed     int    `json:"removed"`
 	Total       int64  `json:"total"`
 	PeriodTotal int64  `json:"period_total"`
 	Period      Period `json:"period"`
 	ClientName  string `json:"client_name"`
+	// InvoiceSent is true when an item landed in a period whose invoice was already sent.
+	InvoiceSent bool `json:"invoice_sent"`
 }
 
 // confirmNoteTx writes a pending note's items. A note that was already confirmed returns
@@ -807,6 +845,23 @@ func (s *Server) confirmNoteTx(ctx context.Context, tx pgx.Tx, id string) (noteR
 	json.Unmarshal(pb, &p)
 	price(&p, rm)
 	res := noteResult{ClientName: c.Name}
+	touched := map[string]bool{}
+	for _, ch := range p.Changes {
+		if ch.Error != "" {
+			return noteResult{}, false, badRequest("Ada perubahan yang belum valid: " + ch.Error)
+		}
+		date, err := s.applyChange(ctx, tx, c.ID, rm, ch)
+		if err != nil {
+			return noteResult{}, false, err
+		}
+		touched[date] = true
+		if ch.Op == "update" {
+			touched[ch.EntryDate] = true
+			res.Changed++
+		} else {
+			res.Removed++
+		}
+	}
 	for _, e := range p.Entries {
 		if e.Error != "" {
 			return noteResult{}, false, badRequest("Ada item yang belum valid: " + e.Error)
@@ -816,6 +871,7 @@ func (s *Server) confirmNoteTx(ctx context.Context, tx pgx.Tx, id string) (noteR
 		}
 		res.Entries++
 		res.Total += e.Amount
+		touched[e.EntryDate] = true
 	}
 	for _, d := range p.DailyCharges {
 		if d.Error != "" {
@@ -828,11 +884,17 @@ func (s *Server) confirmNoteTx(ctx context.Context, tx pgx.Tx, id string) (noteR
 		if added {
 			res.Daily++
 			res.Total += d.Amount
+			touched[d.Date] = true
 		}
 	}
-	if res.Entries == 0 && res.Daily == 0 {
+	if res.Entries == 0 && res.Daily == 0 && res.Changed == 0 && res.Removed == 0 {
 		return noteResult{}, false, badRequest("Catatan ini belum punya item untuk dicatat")
 	}
+	sent, err := s.refreshInvoices(ctx, tx, c.ID, touched)
+	if err != nil {
+		return noteResult{}, false, err
+	}
+	res.InvoiceSent = sent
 	if _, err := tx.Exec(ctx, `UPDATE client_notes SET status = 'confirmed', decided_at = now() WHERE id = $1`, id); err != nil {
 		return noteResult{}, false, err
 	}
@@ -875,56 +937,6 @@ func (s *Server) dismissNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, n)
-}
-
-// noteMessage is the WhatsApp reply listing what a note will record.
-func noteMessage(n ClientNote) string {
-	var b strings.Builder
-	name := "klien"
-	if n.ClientName != nil {
-		name = *n.ClientName
-	}
-	fmt.Fprintf(&b, "Catatan buat %s:\n", name)
-	type line struct {
-		date, text string
-	}
-	var ls []line
-	for _, e := range n.Proposed.Entries {
-		label := e.BaseCode
-		if len(e.Lines) > 0 {
-			var parts []string
-			for _, l := range e.Lines {
-				parts = append(parts, l.Label)
-			}
-			label = strings.Join(parts, " + ")
-		}
-		if e.Description != "" {
-			label += " (" + e.Description + ")"
-		}
-		amt := rupiah(e.Amount)
-		if e.Error != "" {
-			amt = "belum jelas: " + e.Error
-		}
-		ls = append(ls, line{e.EntryDate, fmt.Sprintf("%s, %s: %s", shortDate(e.EntryDate), label, amt)})
-	}
-	for _, d := range n.Proposed.DailyCharges {
-		if d.Error != "" {
-			continue
-		}
-		ls = append(ls, line{d.Date, fmt.Sprintf("%s, %s: %s", shortDate(d.Date), d.Label, rupiah(d.Amount))})
-	}
-	sort.SliceStable(ls, func(i, j int) bool { return ls[i].date < ls[j].date })
-	for _, l := range ls {
-		b.WriteString("- " + l.text + "\n")
-	}
-	if len(ls) == 0 {
-		b.WriteString("Belum ada item yang kebaca.\n")
-	}
-	fmt.Fprintf(&b, "Total: %s\n", rupiah(n.Proposed.Total))
-	if n.Proposed.Unclear != nil && *n.Proposed.Unclear != "" {
-		b.WriteString("\nCatatan: " + *n.Proposed.Unclear + "\n")
-	}
-	return strings.TrimSpace(b.String())
 }
 
 var monthsID = []string{"Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"}
