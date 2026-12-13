@@ -77,11 +77,21 @@ func (s *Server) createInvoiceTx(ctx context.Context, tx pgx.Tx, id string, day 
 		}
 		slug := strings.Trim(nonAlnum.ReplaceAllString(strings.ToUpper(c.Name), "-"), "-")
 		number := fmt.Sprintf("INV-%s-%s", slug, end.Format("200601"))
-		_, err = tx.Exec(ctx, `INSERT INTO client_invoices (client_id, number, period_start, period_end, total)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (client_id, period_end) DO UPDATE SET total = EXCLUDED.total`,
-			id, number, start, end, sumPeriod(es, ds))
+		total := sumPeriod(es, ds)
+		// The number is per month, so when the invoice day changed mid-month the earlier invoice for
+		// that month takes the new period and counts as unsent again.
+		tag, err := tx.Exec(ctx, `UPDATE client_invoices SET period_start = $3, period_end = $4, total = $5,
+			sent_at = CASE WHEN period_start = $3 AND period_end = $4 THEN sent_at END
+			WHERE client_id = $1 AND number = $2`, id, number, start, end, total)
 		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO client_invoices (client_id, number, period_start, period_end, total)
+				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (client_id, period_end) DO UPDATE SET total = EXCLUDED.total`,
+				id, number, start, end, total); err != nil {
+				return err
+			}
 		}
 		inv, err = s.invoiceFor(ctx, tx, `WHERE client_id = $1 AND period_end = $2`, id, end)
 		return err
