@@ -8,8 +8,63 @@ import type { ClientNote, NoteConfirmResult } from '../lib/types';
 export function confirmMessage(r: NoteConfirmResult): string {
   if (r.already_confirmed) return 'Catatan ini udah dicatat sebelumnya, gak ada yang dobel.';
   const x = r.result;
-  const parts = [x.entries ? `${x.entries} item` : '', x.daily_charges ? `${x.daily_charges} ongkos harian` : ''].filter(Boolean);
-  return `Tercatat buat ${x.client_name}: ${parts.join(' dan ')}, ${rupiah(x.total)}. Total periode ${periodLabel(x.period)} sekarang ${rupiah(x.period_total)}.`;
+  const added = [x.entries ? `${x.entries} item` : '', x.daily_charges ? `${x.daily_charges} ongkos harian` : ''].filter(Boolean);
+  const parts = [
+    added.length ? `tercatat ${added.join(' dan ')}, ${rupiah(x.total)}` : '',
+    x.changed ? `${x.changed} item diubah` : '',
+    x.removed ? `${x.removed} item dihapus` : '',
+  ].filter(Boolean);
+  let text = `Beres buat ${x.client_name}: ${parts.join(', ')}. Total periode ${periodLabel(x.period)} sekarang ${rupiah(x.period_total)}.`;
+  if (x.invoice_sent) text += ' Invoice periode itu udah pernah dikirim, bikin dan kirim ulang biar angkanya ikut berubah.';
+  return text;
+}
+
+const changesOf = (note: ClientNote) => note.proposed.changes ?? [];
+
+// What the note does: adds items, changes recorded ones, or both. Drives the button label.
+export function noteAction(adds: boolean, changes: boolean): { label: string; busy: string } {
+  if (adds && changes) return { label: 'Simpan', busy: 'Menyimpan...' };
+  if (changes) return { label: 'Ya, ubah', busy: 'Mengubah...' };
+  return { label: 'Catat', busy: 'Mencatat...' };
+}
+
+export const noteHasChanges = (note: ClientNote) => changesOf(note).length > 0;
+export const noteChangeError = (note: ClientNote) => changesOf(note).some((c) => c.error);
+
+const signed = (v: number) => (v > 0 ? '+' : '') + rupiah(v);
+
+// Changes to items that are already recorded, asked for in the WhatsApp chat.
+export function ChangeLines({ note }: { note: ClientNote }) {
+  const changes = changesOf(note);
+  if (changes.length === 0) return null;
+  return (
+    <>
+      <h4 className="change-head">Ubah item yang udah tercatat</h4>
+      <ul className="note-lines">
+        {changes.map((c, i) => (
+          <li key={i} className="note-line">
+            <span className="when">{c.op === 'delete' ? 'Hapus' : 'Ubah'}</span>
+            <span>
+              <s className="muted">{c.old}</s>
+              {c.op === 'update' && !c.error && (
+                <>
+                  <br />
+                  <b>{c.lines?.length ? linesText(c.lines) : c.base_code}</b>
+                  {c.entry_date && <span className="muted"> · {dateDay(c.entry_date)}</span>}
+                </>
+              )}
+            </span>
+            <span className="num">{c.op === 'delete' || c.error ? '' : rupiah(c.amount)}</span>
+            {c.error && <span className="err">Belum bisa dihitung: {c.error}</span>}
+          </li>
+        ))}
+      </ul>
+      <div className="note-total">
+        <span>Tagihan berubah</span>
+        <span className="num">{signed(note.proposed.delta ?? 0)}</span>
+      </div>
+    </>
+  );
 }
 
 // The items a note will record, in the order they happened.
@@ -26,7 +81,10 @@ export function NoteLines({ note }: { note: ClientNote }) {
     })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
-  if (rows.length === 0) return <p className="muted small">Belum ada item yang kebaca dari catatan ini. Buka Edit buat isi sendiri.</p>;
+  if (rows.length === 0) {
+    if (noteHasChanges(note)) return <ChangeLines note={note} />;
+    return <p className="muted small">Belum ada item yang kebaca dari catatan ini. Buka Edit buat isi sendiri.</p>;
+  }
 
   return (
     <>
@@ -47,6 +105,7 @@ export function NoteLines({ note }: { note: ClientNote }) {
         <span>Total catatan</span>
         <span className="num">{rupiah(p.total)}</span>
       </div>
+      <ChangeLines note={note} />
     </>
   );
 }
@@ -70,8 +129,9 @@ export function ClientNoteCard({
   const [key] = useState(newKey);
   const [busy, setBusy] = useState<'confirm' | 'dismiss' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const hasError = note.proposed.entries.some((e) => e.error);
-  const empty = note.proposed.entries.length === 0 && note.proposed.daily_charges.length === 0;
+  const hasError = note.proposed.entries.some((e) => e.error) || noteChangeError(note);
+  const empty = note.proposed.entries.length === 0 && note.proposed.daily_charges.length === 0 && !noteHasChanges(note);
+  const action = noteAction(note.proposed.entries.length > 0 || note.proposed.daily_charges.length > 0, noteHasChanges(note));
   const noClient = !note.client_id;
 
   async function confirm() {
@@ -130,7 +190,7 @@ export function ClientNoteCard({
       )}
       <div className="btn-row">
         <button type="button" className={primary && !blocked ? 'btn primary' : 'btn'} onClick={confirm} disabled={busy !== null || blocked}>
-          {busy === 'confirm' ? 'Mencatat...' : 'Catat'}
+          {busy === 'confirm' ? action.busy : action.label}
         </button>
         <button type="button" className={primary && blocked ? 'btn primary' : 'btn'} onClick={() => navigate(`/klien/catatan/${note.id}`)} disabled={busy !== null}>
           Edit

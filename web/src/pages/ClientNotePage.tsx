@@ -5,7 +5,7 @@ import { activeOf, priceEntry } from '../lib/clients';
 import { dateTimeShort, rupiah, todayYmd } from '../lib/format';
 import type { ClientDetail, ClientNote, ClientSummary, NoteConfirmResult, PriceLine, Rate } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
-import { confirmMessage, NoteLines } from '../components/ClientNoteCard';
+import { ChangeLines, confirmMessage, noteAction, noteChangeError, noteHasChanges, NoteLines } from '../components/ClientNoteCard';
 import { AddonChecks } from '../components/ClientSheets';
 import { ErrorBox, Loading } from '../components/States';
 
@@ -60,8 +60,9 @@ function Editor({ initial, onNote }: { initial: ClientNote; onNote: (n: ClientNo
 
   const bases = activeOf(rates, 'base');
   const dailyRates = activeOf(rates, 'daily');
-  const hasErrors = rows.some((r) => r.error) || days.some((d) => d.error);
-  const empty = rows.length === 0 && days.length === 0;
+  const hasErrors = rows.some((r) => r.error) || days.some((d) => d.error) || noteChangeError(initial);
+  const empty = rows.length === 0 && days.length === 0 && !noteHasChanges(initial);
+  const action = noteAction(rows.length > 0 || days.length > 0, noteHasChanges(initial));
 
   const setRow = (key: string, patch: Partial<Row>) => {
     setState((s) => ({ ...s, rows: s.rows.map((r) => (r.k === key ? { ...r, ...patch, amount: undefined, lines: undefined, error: undefined } : r)) }));
@@ -279,11 +280,20 @@ function Editor({ initial, onNote }: { initial: ClientNote; onNote: (n: ClientNo
         )}
       </section>
 
-      <section className="card total-card" aria-live="polite">
-        <span className="small muted">{dirty ? 'Total terakhir disimpan' : 'Total catatan'}</span>
-        <span className="big-total">{rupiah(total)}</span>
-        {dirty && <span className="small">Ada perubahan yang belum disimpan. Simpan dulu buat hitung ulang totalnya.</span>}
-      </section>
+      {noteHasChanges(initial) && (
+        <section className="card">
+          <ChangeLines note={initial} />
+          <p className="small muted">Perubahan ini dari chat WhatsApp. Kalau salah, abaikan catatan ini lalu chat lagi.</p>
+        </section>
+      )}
+
+      {(rows.length > 0 || days.length > 0 || !noteHasChanges(initial)) && (
+        <section className="card total-card" aria-live="polite">
+          <span className="small muted">{dirty ? 'Total terakhir disimpan' : 'Total catatan'}</span>
+          <span className="big-total">{rupiah(total)}</span>
+          {dirty && <span className="small">Ada perubahan yang belum disimpan. Simpan dulu buat hitung ulang totalnya.</span>}
+        </section>
+      )}
 
       <div role="status" aria-live="polite">
         {msg && <p className={msg.ok ? 'ok-note' : 'form-error'}>{msg.text}</p>}
@@ -296,7 +306,7 @@ function Editor({ initial, onNote }: { initial: ClientNote; onNote: (n: ClientNo
           </button>
         ) : (
           <button type="button" className="btn primary block" onClick={confirm} disabled={busy !== null || !!blockReason}>
-            {busy === 'confirm' ? 'Mencatat...' : 'Catat'}
+            {busy === 'confirm' ? action.busy : action.label}
           </button>
         )}
         {blockReason && !dirty && <p className="small muted">{blockReason}</p>}

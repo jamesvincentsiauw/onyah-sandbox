@@ -1265,3 +1265,7 @@ button.tg-dayhead:hover .dn { background: var(--accent-soft); }
 .set-row-danger { justify-content: center; color: var(--late); }
 .set-row-danger .set-row-title { font-weight: 700; }
 .set-sub { font-size: 1rem; margin: 4px 0 0; }
+
+/* Changes to recorded items, under a note's new items. */
+.change-head { font-size: 0.9rem; margin: 14px 0 8px; }
+.note-line s { text-decoration-thickness: 1px; }

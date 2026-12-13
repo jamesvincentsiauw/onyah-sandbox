@@ -67,16 +67,29 @@ export type ProposedEntry = {
 
 export type ProposedDaily = { date: string; code: string; label: string; amount: number; error?: string };
 
+// A change the WhatsApp chat proposes to an item that is already recorded.
+export type ProposedChange = {
+  op: 'update' | 'delete'; target: 'entry' | 'daily'; old: string; old_amount: number;
+  entry_date?: string; base_code?: string; addon_codes?: string[]; description?: string;
+  amount: number; lines?: PriceLine[]; error?: string;
+};
+
 export type ClientNote = {
   id: string; client_id: string | null; client_name: string | null; source: 'whatsapp' | 'paste';
   text: string; status: 'pending' | 'confirmed' | 'dismissed'; summary: string;
-  proposed: { entries: ProposedEntry[]; daily_charges: ProposedDaily[]; total: number; unclear: string | null };
+  proposed: {
+    entries: ProposedEntry[]; daily_charges: ProposedDaily[]; changes?: ProposedChange[];
+    total: number; delta?: number; unclear: string | null;
+  };
   created_at: string; decided_at: string | null;
 };
 
 export type NoteConfirmResult = {
   note: ClientNote;
-  result: { entries: number; daily_charges: number; total: number; period_total: number; period: Period; client_name: string };
+  result: {
+    entries: number; daily_charges: number; changed?: number; removed?: number; total: number;
+    period_total: number; period: Period; client_name: string; invoice_sent?: boolean;
+  };
   already_confirmed: boolean;
 };
 
