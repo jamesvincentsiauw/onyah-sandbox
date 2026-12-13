@@ -2,13 +2,9 @@ package classify
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
 )
 
 type NoteRate struct {
@@ -42,17 +38,20 @@ type NoteResult struct {
 	Unclear      *string     `json:"unclear"`
 }
 
-const noteSystem = `Sonia runs a video editing service in Indonesia. She forwards you her own notes about work done for monthly clients (clients billed once a month from a price list). Turn the notes into billable entries. You never talk to the client.
-
-Rules:
-- Use only codes from the price list given. "base" codes are the video or event itself, "addon" codes are added to one video, "daily" codes are charged at most once per day.
+// noteRules are shared by the note reader and the WhatsApp chat reader, so both price Sonia's words the same way.
+const noteRules = `- Use only codes from the price list given. "base" codes are the video or event itself, "addon" codes are added to one video, "daily" codes are charged at most once per day.
 - One entry per video or event. "2 video daily SDE" is one entry with quantity 2.
 - SDE means same day edit: use the "sde" code even on weekends; the app converts it to the weekend price by date.
 - Dates are YYYY-MM-DD. Resolve "hari ini", "kemarin", weekday names and "tgl 5" against the current date given. If a note has no date, use the date the note was sent.
 - description: a few words from the note that identify the item (topic, location, title). Empty if none.
 - "Cut" in Sonia's notes is about who chose the scenes. "no cut", "gak perlu cut", "udah cut", "cut to cut" and "tinggal edit" mean the client already cut the footage and Sonia only edits it: use the item the client cut (for example "dipotong Niaghania"). "raw", "dari raw", "full", "pilih scene" and "Sonia yang potong" mean Sonia cuts from raw footage: use the full item.
+- client_id: the client the notes are about, from the list. When only one client exists, use it.`
+
+const noteSystem = `Sonia runs a video editing service in Indonesia. She forwards you her own notes about work done for monthly clients (clients billed once a month from a price list). Turn the notes into billable entries. You never talk to the client.
+
+Rules:
+` + noteRules + `
 - If the note does not say which price item applies (for example "longform" without saying who cut it), pick nothing for that item and explain in unclear.
-- client_id: the client the notes are about, from the list. When only one client exists, use it.
 - summary: one short Indonesian sentence for Sonia listing what will be recorded.
 - unclear: one short Indonesian sentence about anything you could not record, or null.`
 
@@ -133,38 +132,10 @@ func (c *Classifier) ParseNote(ctx context.Context, notes []Msg, clients []NoteC
 	for _, m := range notes {
 		fmt.Fprintf(&b, "[sent %s] %s\n", m.SentAt.In(jakarta).Format("2006-01-02 15:04"), strings.TrimSpace(m.Text))
 	}
-	params := anthropic.BetaMessageNewParams{
-		Model:     anthropic.Model(c.Model),
-		MaxTokens: 8000,
-		System:    []anthropic.BetaTextBlockParam{{Text: noteSystem}},
-		Messages:  []anthropic.BetaMessageParam{anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(b.String()))},
-		OutputConfig: anthropic.BetaOutputConfigParam{
-			Effort: "low",
-			Format: anthropic.BetaJSONOutputFormatParam{Schema: noteSchema(clients)},
-		},
-	}
-	if !strings.Contains(c.Model, "haiku") {
-		params.Betas = []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01}
-		params.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
-	}
-	start := time.Now()
-	resp, err := c.Client.Beta.Messages.New(ctx, params)
-	if err != nil {
-		return NoteResult{}, Usage{}, err
-	}
-	usage := Usage{InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens, Model: string(resp.Model), Duration: time.Since(start)}
-	if resp.StopReason == anthropic.BetaStopReasonRefusal {
-		return NoteResult{}, usage, errors.New("model declined to read this note")
-	}
-	var text string
-	for _, blk := range resp.Content {
-		if t, ok := blk.AsAny().(anthropic.BetaTextBlock); ok {
-			text += t.Text
-		}
-	}
 	var out NoteResult
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return NoteResult{}, usage, fmt.Errorf("parse note output (stop %s): %w", resp.StopReason, err)
+	usage, err := c.structured(ctx, noteSystem, b.String(), noteSchema(clients), &out)
+	if err != nil {
+		return NoteResult{}, usage, err
 	}
 	out.Summary = cleanText(out.Summary)
 	if out.Unclear != nil {
