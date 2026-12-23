@@ -418,3 +418,75 @@ func longDate(ymd string) string {
 	}
 	return fmt.Sprintf("%d %s %d", t.Day(), monthsLong[t.Month()-1], t.Year())
 }
+
+// sendInvoiceChat makes or refreshes a client's invoice and sends the PDF to Sonia in the chat she
+// asked from. It refuses while the business name or bank details are missing, since an invoice
+// without them cannot be forwarded to the client.
+func (s *Server) sendInvoiceChat(ctx context.Context, number, clientID string, previous bool) {
+	st, err := s.settings(ctx, s.DB)
+	if err != nil {
+		s.Log.Error("invoice chat settings", "err", err)
+		s.reply(ctx, number, "Invoice gagal dibikin. Coba minta lagi sebentar lagi.")
+		return
+	}
+	var missing []string
+	if strings.TrimSpace(st.BusinessName) == "" {
+		missing = append(missing, "nama usaha")
+	}
+	if strings.TrimSpace(st.InvoiceBank) == "" {
+		missing = append(missing, "info rekening")
+	}
+	if len(missing) > 0 {
+		s.reply(ctx, number, "Invoice belum bisa dikirim: "+strings.Join(missing, " dan ")+
+			" di Onyah masih kosong. Isi dulu di Atur, Invoice klien bulanan, terus minta invoice lagi di sini.")
+		return
+	}
+	c, err := s.oneClient(ctx, s.DB, clientID)
+	if err != nil {
+		s.Log.Error("invoice chat client", "err", err)
+		s.reply(ctx, number, "Invoice gagal dibikin. Coba minta lagi sebentar lagi.")
+		return
+	}
+	today := domain.Today(s.Now())
+	start, end := domain.PeriodFor(today, c.InvoiceDay)
+	_, prevEnd := domain.PeriodFor(start.AddDate(0, 0, -1), c.InvoiceDay)
+	if !previous {
+		// Right after the invoice day the new period is empty, so "minta invoice" means the one that just closed.
+		es, ds, err := s.clientEntries(ctx, s.DB, clientID, start, end)
+		previous = err == nil && len(es) == 0 && len(ds) == 0
+	}
+	if previous {
+		end = prevEnd
+	}
+	var inv ClientInvoice
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var err error
+		inv, err = s.createInvoiceTx(ctx, tx, clientID, end)
+		return err
+	})
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Code == "empty_period" {
+		start, _ := domain.PeriodFor(end, c.InvoiceDay)
+		s.reply(ctx, number, fmt.Sprintf("Belum ada item buat %s di periode %s s.d. %s, jadi belum ada yang bisa ditagih.",
+			c.Name, shortDate(start.Format(dateFmt)), shortDate(end.Format(dateFmt))))
+		return
+	}
+	if err != nil {
+		s.Log.Error("invoice chat create", "err", err)
+		s.reply(ctx, number, "Invoice gagal dibikin. Coba minta lagi sebentar lagi.")
+		return
+	}
+	_, pdf, name, err := s.invoicePDF(ctx, inv.ID)
+	if err == nil {
+		_, err = s.deliverInvoice(ctx, inv, pdf, name, []string{number})
+	}
+	if err != nil {
+		s.Log.Error("invoice chat send", "err", err)
+		s.reply(ctx, number, "Invoice udah dibikin tapi PDF-nya gagal kekirim. Buka Klien bulanan di Onyah buat unduh atau kirim dari sana.")
+		return
+	}
+	if !today.After(end) {
+		s.reply(ctx, number, fmt.Sprintf("Periode ini masih jalan sampai %s. Kalau ada kerjaan lagi sebelum itu, catat dulu lalu minta invoice lagi, nomornya tetap sama.",
+			shortDate(end.Format(dateFmt))))
+	}
+}

@@ -44,7 +44,7 @@ type TurnChange struct {
 }
 
 type OwnerTurn struct {
-	Action       string       `json:"action"` // draft or reply
+	Action       string       `json:"action"` // draft, invoice or reply
 	DraftRef     *string      `json:"draft_ref"`
 	ClientID     *string      `json:"client_id"`
 	Entries      []NoteEntry  `json:"entries"`
@@ -53,6 +53,8 @@ type OwnerTurn struct {
 	Question     *string      `json:"question"`
 	Summary      string       `json:"summary"`
 	Reply        string       `json:"reply"`
+	// InvoicePeriod is which invoice she asked for: current or previous.
+	InvoicePeriod string `json:"invoice_period"`
 }
 
 const ownerSystem = `Sonia runs a video editing service in Indonesia. She chats with you on WhatsApp to log work for monthly clients (billed once a month from a price list) and to fix what she logged. Nothing is saved until she taps a button under your summary, so you only prepare drafts. You never talk to clients.
@@ -67,7 +69,9 @@ action "draft": her messages add work, fix an open draft, answer a question you 
 - When something needed is missing or ambiguous (which price item, which date, which recorded item she means), set question to one short question and still fill in everything you are sure of. Never guess an item.
 - summary: one short sentence of what the draft records or changes.
 
-action "reply": nothing to record or change, for example "ok", "makasih", a greeting, or a question about what is recorded or the totals. reply is a short answer that uses only the numbers given to you, or empty when nothing needs saying. Leave entries, daily_charges and changes empty.
+action "invoice": she asks for an invoice to be made or sent ("minta invoice", "kirim invoice", "invoice bulan ini"). The app makes the PDF and sends it to her; you only pick client_id and invoice_period. invoice_period "current" is the period that is still open; "previous" is the one that just closed, for when she says "bulan lalu" or asks within a few days after the invoice day while the current period has hardly started. Leave entries, daily_charges and changes empty and reply empty.
+
+action "reply": nothing to record, change or send, for example "ok", "makasih", a greeting, or a question about what is recorded or the totals. reply is a short answer that uses only the numbers given to you. Leave reply empty only for a bare acknowledgement such as "ok", "sip" or "makasih"; anything that asks for something gets an answer, and if it is something you cannot do, say so and point her to the Onyah app. Leave entries, daily_charges and changes empty.
 
 Write question, summary and reply in casual Indonesian as a helpful assistant ("kamu" for Sonia, "udah", "gak"), no emoji. Never show refs like D1, R3 or H2 to her; name items by date and what they are.
 
@@ -95,7 +99,8 @@ func ownerSchema(ctx OwnerContext) map[string]any {
 	if len(items) > 0 {
 		itemRef = map[string]any{"type": "string", "enum": items}
 	}
-	props["action"] = map[string]any{"type": "string", "enum": []string{"draft", "reply"}}
+	props["action"] = map[string]any{"type": "string", "enum": []string{"draft", "invoice", "reply"}}
+	props["invoice_period"] = map[string]any{"type": "string", "enum": []string{"current", "previous"}}
 	props["draft_ref"] = refs(drafts)
 	props["question"] = map[string]any{"type": []string{"string", "null"}}
 	props["reply"] = map[string]any{"type": "string"}
@@ -112,7 +117,7 @@ func ownerSchema(ctx OwnerContext) map[string]any {
 		},
 	}}
 	delete(props, "unclear")
-	s["required"] = []string{"action", "draft_ref", "client_id", "entries", "daily_charges", "changes", "question", "summary", "reply"}
+	s["required"] = []string{"action", "draft_ref", "client_id", "entries", "daily_charges", "changes", "question", "summary", "reply", "invoice_period"}
 	return s
 }
 
@@ -126,7 +131,7 @@ func (c *Classifier) ParseOwnerTurn(ctx context.Context, msgs []Msg, oc OwnerCon
 			fmt.Fprintf(&b, "    %s (%s): %s, Rp%d\n", r.Code, r.Kind, r.Label, r.Amount)
 		}
 	}
-	b.WriteString("\nCurrent periods:\n")
+	b.WriteString("\nBilling periods:\n")
 	for _, p := range oc.Periods {
 		b.WriteString("- " + p + "\n")
 	}

@@ -140,6 +140,8 @@ func (s *Server) readOwnerBatch(ctx context.Context, number string, settle bool,
 		}); err != nil {
 			s.Log.Error("owner reply", "err", err)
 		}
+	case out.invoiceClient != "":
+		s.sendInvoiceChat(ctx, number, out.invoiceClient, out.invoicePrev)
 	case out.reply != "":
 		s.reply(ctx, number, out.reply)
 	}

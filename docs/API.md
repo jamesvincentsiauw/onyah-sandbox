@@ -257,8 +257,12 @@ and recorded items from the last 45 days as context, and does one of three thing
   only, "Simpan" for both) / Edit / Abaikan. Edit links to `/klien/catatan/{noteId}` in the web app.
 - **Question:** when an item or the target of a change is ambiguous, the draft is saved without buttons and
   the bot asks one question; her answer revises that draft.
-- **Reply:** thanks, greetings or a question about totals get a short answer (or none) and no note; those
-  messages are marked `owner_done`.
+- **Invoice:** "minta invoice" makes or refreshes the invoice for the open period (or the one that just closed,
+  when she says so or the open one is still empty) and sends the PDF to her chat as a plain document, which
+  works because she just messaged. It refuses, saying what is missing, while `business_name` or
+  `invoice_bank` is empty.
+- **Reply:** thanks, greetings or a question about totals get a short answer and no note; only a bare
+  acknowledgement gets none. Those messages are marked `owner_done`.
 
 Nothing is written until she taps the first button. Confirming applies changes to recorded items and
 recomputes the total of any invoice whose period they touch.

@@ -64,12 +64,18 @@ func (s *Server) ownerScope(ctx context.Context, tx pgx.Tx) (ownerScope, error) 
 			return ownerScope{}, err
 		}
 		start, end := domain.PeriodFor(today, cl.InvoiceDay)
-		es, ds, err := s.clientEntries(ctx, tx, c.ID, start, end)
-		if err != nil {
-			return ownerScope{}, err
+		pstart, pend := domain.PeriodFor(start.AddDate(0, 0, -1), cl.InvoiceDay)
+		for _, per := range []struct {
+			name       string
+			start, end time.Time
+		}{{"current", start, end}, {"previous", pstart, pend}} {
+			es, ds, err := s.clientEntries(ctx, tx, c.ID, per.start, per.end)
+			if err != nil {
+				return ownerScope{}, err
+			}
+			sc.ctx.Periods = append(sc.ctx.Periods, fmt.Sprintf("%s, %s period %s to %s: %d videos or events and %d daily charges recorded, total %s (open drafts not included)",
+				c.Name, per.name, per.start.Format(dateFmt), per.end.Format(dateFmt), len(es), len(ds), rupiah(sumPeriod(es, ds))))
 		}
-		sc.ctx.Periods = append(sc.ctx.Periods, fmt.Sprintf("%s: %s to %s, %d videos or events and %d daily charges recorded, total %s (open drafts not included)",
-			c.Name, start.Format(dateFmt), end.Format(dateFmt), len(es), len(ds), rupiah(sumPeriod(es, ds))))
 	}
 
 	drafts, err := s.notes(ctx, tx, `WHERE n.status = 'pending' AND n.source = 'whatsapp' AND n.created_at > now() - $1::interval
@@ -139,11 +145,28 @@ type ownerOutcome struct {
 	note     *ClientNote
 	question string
 	reply    string
+	// invoiceClient is set when she asked for an invoice; invoicePrev picks the period that just closed.
+	invoiceClient string
+	invoicePrev   bool
 }
 
 // applyTurn turns the chat reader's answer into a draft, a replacement for an open draft, or a
 // plain reply. ids are Sonia's new messages; they end up in the draft or marked done.
 func (s *Server) applyTurn(ctx context.Context, tx pgx.Tx, sc ownerScope, t classify.OwnerTurn, texts, ids []string) (ownerOutcome, error) {
+	if t.Action == "invoice" {
+		clientID := ""
+		switch {
+		case t.ClientID != nil && sc.rates[*t.ClientID] != nil:
+			clientID = *t.ClientID
+		case len(sc.ctx.Clients) == 1:
+			clientID = sc.ctx.Clients[0].ID
+		}
+		_, err := tx.Exec(ctx, `UPDATE wa_messages SET owner_done = true WHERE id = ANY($1)`, ids)
+		if clientID == "" {
+			return ownerOutcome{reply: "Invoice buat klien yang mana?"}, err
+		}
+		return ownerOutcome{invoiceClient: clientID, invoicePrev: t.InvoicePeriod == "previous"}, err
+	}
 	var old *ClientNote
 	if t.DraftRef != nil {
 		if n, ok := sc.drafts[*t.DraftRef]; ok {
